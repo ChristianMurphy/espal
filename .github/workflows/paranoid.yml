@@ -59,7 +59,7 @@ jobs:
         run: |
           "$LEAN_BIN/lean4lean" --import "$RUNNER_TEMP/espal.ndjson"
 
-      # nanoda 0.4.19, which Lean 4.35.0 bundles, overflows its stack on
+      # The nanoda that Lean 4.35.0 and 4.36.0 bundle overflows its stack on
       # `Json.Parser.stringStep.fun_cases_unfolding` from lean-json. The other checkers accept
       # that theorem. ammkrn/nanoda_lib#77 describes the cause, and leanprover/lean4#16290 asks
       # Lean to bundle a nanoda with a stack setting. This step fails until one of them lands.
