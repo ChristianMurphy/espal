@@ -6,7 +6,6 @@ Authors: Christian Murphy
 module
 
 public import EspalJson.Decimal
-public import EspalJson.Decode
 public import EspalJson.Derive
 public import EspalJson.DeriveProblem
 public import EspalJson.Int32

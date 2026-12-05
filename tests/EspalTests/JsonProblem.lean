@@ -7,7 +7,7 @@ meta import Json
 
 /-!
 Tests for `decodeBody` and `Problem`. A body that isn't JSON gets a `400` problem, and one that
-parses but fails its types or checks gets a `422` that lists every failure. Each pointer prints
+parses but fails its types or checks gets a `422` that lists the failures. Each pointer prints
 as a URI fragment, with the bytes a fragment can't hold percent-encoded.
 -/
 
@@ -52,7 +52,7 @@ def answer (body : String) : String :=
   | .error p => p.status == 400
   | .ok _ => false
 
-/-! A body that parses but fails gets the `422` problem, with every failure and its fragment. -/
+/-! A body that parses but fails gets the `422` problem, with each failure and its fragment. -/
 
 #guard
   answer "{\"items\":[{\"name\":\"x\",\"price\":\"2\"},{\"name\":3,\"price\":1}],\"extra\":1}" ==
@@ -60,7 +60,7 @@ def answer (body : String) : String :=
       \"status\":422,\"errors\":[{\"pointer\":\"#/title\",\"detail\":\"missing\"},\
       {\"pointer\":\"#/items/0/price\",\"detail\":\"expected a number\"},\
       {\"pointer\":\"#/items/1/name\",\"detail\":\"expected a string\"},\
-      {\"pointer\":\"#/extra\",\"detail\":\"unknown key\"}]}"
+      {\"pointer\":\"#/extra\",\"detail\":\"unexpected\"}]}"
 
 #guard
   answer "{\"title\":\"a\",\"items\":[]}" ==
@@ -71,9 +71,9 @@ def answer (body : String) : String :=
 pointer's own `~0` and `~1` escapes. -/
 
 #guard
-  (⟨["a b", "c/d", "e~f", "é", "100%"], ""⟩ : DecodeError).fragment ==
+  issueFragment ⟨[.field "a b", .field "c/d", .field "e~f", .field "é", .field "100%"], .missing⟩ ==
     "#/a%20b/c~1d/e~0f/%C3%A9/100%25"
 
-#guard (⟨[], ""⟩ : DecodeError).fragment == "#"
+#guard issueFragment ⟨[], .missing⟩ == "#"
 
 end ProblemTests

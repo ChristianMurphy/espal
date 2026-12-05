@@ -19,9 +19,9 @@ namespace DecimalTests
 
 /-- The message from decoding `j` as `α`, or "ok". -/
 def outcome (α : Type) [FromJson α] (j : Json) : String :=
-  match (fromJson? j : Except String α) with
+  match (fromJson? j : Except DecodeError α) with
   | .ok _ => "ok"
-  | .error e => e
+  | .error e => toString e
 
 /-! `decimalInt?` reads the one spelling `toString` writes, and nothing else. -/
 
@@ -57,11 +57,11 @@ def outcome (α : Type) [FromJson α] (j : Json) : String :=
 
 #guard
   outcome Int64 "9223372036854775808" ==
-    "expected an integer from -9223372036854775808 to 9223372036854775807"
+    "out of range: expected an integer from -9223372036854775808 to 9223372036854775807"
 
 #guard
   outcome Int64 "-9223372036854775809" ==
-    "expected an integer from -9223372036854775808 to 9223372036854775807"
+    "out of range: expected an integer from -9223372036854775808 to 9223372036854775807"
 
 #guard outcome Int64 "007" == "expected a string holding a decimal integer"
 
@@ -78,7 +78,7 @@ accepts leading zeros. -/
 
 #guard outcome UInt64 "18446744073709551615" == "ok"
 
-#guard outcome UInt64 "18446744073709551616" == "value is too large for UInt64"
+#guard outcome UInt64 "18446744073709551616" == "out of range: expected a value that fits in UInt64"
 
 #guard outcome UInt64 "007" == "ok"
 

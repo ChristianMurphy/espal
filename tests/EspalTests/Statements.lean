@@ -126,11 +126,22 @@ info: @Espal.Route.linksDisjoint_map : ∀ {α : Type u_1} {β : Type u_2} (f : 
 #print axioms Espal.Route.linksDisjoint_map
 
 /--
-info: @Espal.fromJson?_toJson : ∀ {α : Type u_1} {inst : Json.ToJson α} {inst_1 : Json.FromJson α} [self : Espal.LawfulJson α]
-  (x : α), Json.fromJson? (Json.toJson x) = Except.ok x
+info: @Espal.fromJson?_toJson : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.FromJson α]
+  [inst_2 : Json.LawfulJson α] [Espal.TotalJson α] (x : α), Json.fromJson? (Json.toJson x) = Except.ok x
 -/
 #guard_msgs in
-#check @Espal.LawfulJson.fromJson?_toJson
+#check @Espal.fromJson?_toJson
+
+/-- info: 'Espal.fromJson?_toJson' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Espal.fromJson?_toJson
+
+/--
+info: @Espal.TotalJson.valid : ∀ {α : Type u_1} {inst : Json.ToJson α} {inst_1 : Json.FromJson α} {inst_2 : Json.LawfulJson α}
+  [self : Espal.TotalJson α] (x : α), Json.LawfulJson.Valid x
+-/
+#guard_msgs in
+#check @Espal.TotalJson.valid
 
 /--
 info: @Espal.toJson_ne_null : ∀ {α : Type u_1} {inst : Json.ToJson α} [self : Espal.NotNullJson α] (x : α),
@@ -140,62 +151,56 @@ info: @Espal.toJson_ne_null : ∀ {α : Type u_1} {inst : Json.ToJson α} [self 
 #check @Espal.NotNullJson.toJson_ne_null
 
 /--
-info: @Espal.instLawfulJsonOptionOfNotNullJson : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.FromJson α]
-  [Espal.LawfulJson α] [Espal.NotNullJson α], Espal.LawfulJson (Option α)
+info: @Espal.instTotalJsonOptionOfNotNullJson : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.FromJson α]
+  [inst_2 : Json.LawfulJson α] [Espal.TotalJson α] [Espal.NotNullJson α], Espal.TotalJson (Option α)
 -/
 #guard_msgs in
-#check @Espal.instLawfulJsonOptionOfNotNullJson
+#check @Espal.instTotalJsonOptionOfNotNullJson
 
-/-- info: 'Espal.instLawfulJsonOptionOfNotNullJson' depends on axioms: [propext] -/
+/-- info: 'Espal.instTotalJsonOptionOfNotNullJson' depends on axioms: [propext] -/
 #guard_msgs in
-#print axioms Espal.instLawfulJsonOptionOfNotNullJson
+#print axioms Espal.instTotalJsonOptionOfNotNullJson
 
-/-- info: 'Espal.instLawfulJsonArray' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: @Espal.instTotalJsonArray : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.FromJson α]
+  [inst_2 : Json.LawfulJson α] [Espal.TotalJson α], Espal.TotalJson (Array α)
+-/
 #guard_msgs in
-#print axioms Espal.instLawfulJsonArray
+#check @Espal.instTotalJsonArray
 
-/-- info: 'Espal.instLawfulJsonProd' depends on axioms: [propext, Quot.sound] -/
+/-- info: 'Espal.instTotalJsonArray' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
-#print axioms Espal.instLawfulJsonProd
+#print axioms Espal.instTotalJsonArray
 
-/-- info: 'Espal.instLawfulJsonInt32' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: @Espal.instTotalJsonProd : ∀ {α : Type u_1} {β : Type u_2} [inst : Json.ToJson α] [inst_1 : Json.FromJson α]
+  [inst_2 : Json.LawfulJson α] [Espal.TotalJson α] [inst_4 : Json.ToJson β] [inst_5 : Json.FromJson β]
+  [inst_6 : Json.LawfulJson β] [Espal.TotalJson β], Espal.TotalJson (α × β)
+-/
 #guard_msgs in
-#print axioms Espal.instLawfulJsonInt32
+#check @Espal.instTotalJsonProd
+
+/-- info: 'Espal.instTotalJsonProd' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.instTotalJsonProd
+
+/--
+info: 'Espal.instLawfulJsonInt32_espalJson' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.instLawfulJsonInt32_espalJson
+
+/-- info: 'Espal.instTotalJsonInt32' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.instTotalJsonInt32
 
 /-- info: 'Espal.instLawfulJsonSmall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.instLawfulJsonSmall
 
-/--
-info: @Espal.decode_toJson : ∀ {α : Type u_1} {inst : Json.ToJson α} {inst_1 : Espal.JsonDecode α}
-  [self : Espal.LawfulDecode α] (pointer : List String) (x : α), Espal.decode pointer (Json.toJson x) = Except.ok x
--/
+/-- info: 'Espal.instTotalJsonSmall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#check @Espal.LawfulDecode.decode_toJson
-
-/--
-info: Espal.JsonDecode.lawfulJson : ∀ (α : Type u_1) [inst : Json.ToJson α] [inst_1 : Espal.JsonDecode α]
-  [@Espal.LawfulDecode α inst inst_1], @Espal.LawfulJson α inst (@Espal.JsonDecode.toFromJson α inst_1)
--/
-#guard_msgs in
-set_option pp.explicit true in
-#check @Espal.JsonDecode.lawfulJson
-
-/-- info: 'Espal.JsonDecode.lawfulJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in
-#print axioms Espal.JsonDecode.lawfulJson
-
-/-- info: 'Espal.instLawfulDecodeOptionOfNotNullJson' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms Espal.instLawfulDecodeOptionOfNotNullJson
-
-/-- info: 'Espal.instLawfulDecodeArray' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in
-#print axioms Espal.instLawfulDecodeArray
-
-/-- info: 'Espal.instLawfulDecodeOfLawfulJson' depends on axioms: [propext] -/
-#guard_msgs in
-#print axioms Espal.instLawfulDecodeOfLawfulJson
+#print axioms Espal.instTotalJsonSmall
 
 /--
 info: Espal.decimalInt?_toString : ∀ (i : Int) (maxLength : Nat),
@@ -223,19 +228,20 @@ info: 'Espal.Int64.toJson_of_fromJson?' depends on axioms: [propext, Classical.c
 #guard_msgs in
 #print axioms Espal.Int64.toJson_of_fromJson?
 
-/-- info: 'Espal.instLawfulJsonInt64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Espal.instLawfulJsonInt64_espalJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Espal.instLawfulJsonInt64
+#print axioms Espal.instLawfulJsonInt64_espalJson
 
-/-- info: 'Espal.instLawfulJsonUInt64' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Espal.instLawfulJsonUInt64_espalJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms Espal.instLawfulJsonUInt64
+#print axioms Espal.instLawfulJsonUInt64_espalJson
 
 /--
-info: @Espal.status_of_decodeBody_error : ∀ {α : Type} [inst : Espal.JsonDecode α] {body : ByteArray} {p : Espal.Problem},
+info: @Espal.status_of_decodeBody_error : ∀ {α : Type} [inst : Json.FromJson α] {body : ByteArray} {p : Espal.Problem},
   Espal.decodeBody α body = Except.error p →
     p.status = 400 ∧ (Json.parseBytes body).toOption = none ∨
-      p.status = 422 ∧ ∃ j, Json.parseBytes body = Except.ok j ∧ Espal.decode [] j = Except.error p.errors
+      p.status = 422 ∧
+        ∃ j e, Json.parseBytes body = Except.ok j ∧ Json.fromJson? j = Except.error e ∧ p.errors = e.issues
 -/
 #guard_msgs in
 #check @Espal.status_of_decodeBody_error

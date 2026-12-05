@@ -163,7 +163,7 @@ The table check compares every pair of routes, so its time grows with the square
 
 The prototype proves two theorems. `dispatch_request` shows that a request built by the client reaches the intended handler with the same parameters and body. `decode_respond` shows that the client decodes a response to the value the handler returned.
 
-Both need a `LawfulJson` instance for every body type, meaning `fromJson? (toJson a) = .ok a`. The derived `ToJson` and `FromJson` instances of Lean and of lean-json come without that proof. Espal needs a deriving handler that generates it. The [lean-json note](docs/design/lean-json.md) states the classes and the theorem for the full trip through text.
+Both need `LawfulJson` and `TotalJson` instances for every body type, meaning `fromJson? (toJson a) = .ok a`. The derived `ToJson` and `FromJson` instances of Lean and of lean-json come without that proof. Espal needs a deriving handler that generates it. The [lean-json note](docs/design/lean-json.md) states the classes and the theorem for the full trip through text.
 
 The guarantee breaks in four places:
 
@@ -284,7 +284,7 @@ The proof is about the string Espal writes. A proxy that rewrites `Location`, or
 
 ### Secrets have no encoder
 
-`Secret α` holds a password or a key. It has no `ToString`, `ToJson` or `ToReply` instance, so code that logs it, encodes it or answers with it fails to compile. A request body that holds one derives `JsonDecode`, which writes a decoder and no encoder. `Secret.reveal` gives the value back, and the [route report](#route-report-and-escape-hatches) can list its callers.
+`Secret α` holds a password or a key. It has no `ToString`, `ToJson` or `ToReply` instance, so code that logs it, encodes it or answers with it fails to compile. A request body that holds one derives `FromJson`, which writes a decoder and no encoder. `Secret.reveal` gives the value back, and the [route report](#route-report-and-escape-hatches) can list its callers.
 
 Nothing stops code from revealing a secret and then logging the plain value. The type prevents the accident, and a search for `reveal` finds the rest.
 

@@ -5,7 +5,7 @@ Authors: Christian Murphy
 -/
 module
 
-public import EspalJson.Decode
+public import EspalJson.Lawful
 
 /-!
 # Objects with named fields
@@ -24,7 +24,7 @@ A constructor with fields becomes a tagged object, whose `kind` key names the co
 
 @[expose] public section
 
-universe u
+universe u v
 
 namespace Espal
 
@@ -45,51 +45,74 @@ def pushOpt {α : Type u} [ToJson α] (fields : Array (String × Json)) (key : S
 def pushTag (fields : Array (String × Json)) (tag : String) : Array (String × Json) :=
   fields.push ("kind", .str tag)
 
-/-- A required field's value from its lookup, or "missing". -/
-def required {α : Type u} [JsonDecode α] (pointer : List String) :
-    Option Json → Except (Array DecodeError) α
-  | some j => decode pointer j
-  | none => .error #[⟨pointer, "missing"⟩]
+/-- A required field's value from its lookup, or "missing". Failures sit under the key. -/
+def required {α : Type u} [FromJson α] (key : String) : Option Json → Except DecodeError α
+  | some j => DecodeError.at? (.field key) (fromJson? j)
+  | none => .error (DecodeError.missing.under (.field key))
 
 /-- An optional field's value from its lookup. A missing key and `null` both give `none`. -/
-def optional {α : Type u} [JsonDecode α] (pointer : List String) :
-    Option Json → Except (Array DecodeError) (Option α)
-  | some j => decode pointer j
+def optional {α : Type u} [FromJson α] (key : String) : Option Json → Except DecodeError (Option α)
+  | some j => DecodeError.at? (.field key) (fromJson? j)
   | none => .ok none
 
 /-- The field named `key`, or "missing" if the object has none. -/
-def field {α : Type u} [JsonDecode α] (pointer : List String) (fields : Array (String × Json))
-    (key : String) : Except (Array DecodeError) α :=
-  required (pointer ++ [key]) (findLast? fields key)
+def field {α : Type u} [FromJson α] (fields : Array (String × Json)) (key : String) :
+    Except DecodeError α :=
+  required key (findLast? fields key)
 
 /-- The optional field named `key`. -/
-def optField {α : Type u} [JsonDecode α] (pointer : List String) (fields : Array (String × Json))
-    (key : String) : Except (Array DecodeError) (Option α) :=
-  optional (pointer ++ [key]) (findLast? fields key)
+def optField {α : Type u} [FromJson α] (fields : Array (String × Json)) (key : String) :
+    Except DecodeError (Option α) :=
+  optional key (findLast? fields key)
 
 /-- The constructor name that a tagged object's `kind` key holds. -/
-def tagOf (pointer : List String) (fields : Array (String × Json)) :
-    Except (Array DecodeError) String :=
+def tagOf (fields : Array (String × Json)) : Except DecodeError String :=
   match findLast? fields "kind" with
   | some (.str tag) => .ok tag
-  | some _ => .error #[⟨pointer ++ ["kind"], "expected a string"⟩]
-  | none => .error #[⟨pointer ++ ["kind"], "missing"⟩]
+  | some _ => .error ((DecodeError.wrongType "a string").under (.field "kind"))
+  | none => .error (DecodeError.missing.under (.field "kind"))
+
+/-- The failures of both, in order. -/
+def also : Option DecodeError → Option DecodeError → Option DecodeError
+  | none, b => b
+  | some a, none => some a
+  | some a, some b => some (a ++ b)
 
 /-- A failure for each key not in `known`, in the order the object lists them. -/
-def unknownKeys (pointer : List String) (fields : Array (String × Json)) (known : List String) :
-    Array DecodeError :=
-  fields.filterMap fun (k, _) =>
-    if known.contains k then none else some ⟨pointer ++ [k], "unknown key"⟩
+def unknownKeys (fields : Array (String × Json)) (known : List String) : Option DecodeError :=
+  fields.foldl (init := none) fun acc (k, _) =>
+    if known.contains k then acc else also acc (some (DecodeError.unexpected.under (.field k)))
 
 /-- A failure if the decoded fields fail a check, saying which. -/
-def check (pointer : List String) (detail : String) (p : Prop) [Decidable p] : Array DecodeError :=
-  if p then #[] else #[⟨pointer, detail⟩]
+def check (detail : String) (p : Prop) [Decidable p] : Option DecodeError :=
+  if p then none else some (.custom detail)
+
+/-- The failure of a check, followed by the failures in `rest`. -/
+def checkFailed (detail : String) : Option DecodeError → DecodeError
+  | none => .custom detail
+  | some e => .custom detail ++ e
+
+/-- The failures of the fields, followed by those in `extra`. -/
+def failed (failures : DecodeError) : Option DecodeError → DecodeError
+  | none => failures
+  | some e => failures ++ e
 
 /-- The value, unless an earlier step found unknown keys. -/
-def finish {α : Type u} (extra : Array DecodeError) (x : α) : Except (Array DecodeError) α :=
-  if extra.isEmpty then .ok x else .error extra
+def finish {α : Type u} (extra : Option DecodeError) (x : α) : Except DecodeError α :=
+  match extra with
+  | none => .ok x
+  | some e => .error e
 
 /-! ## Lemmas for the derived proofs -/
+
+@[simp]
+theorem both_ok {α : Type u} {β : Type v} (a : α) (b : β) :
+    DecodeError.both (.ok a) (.ok b) = .ok (a, b) :=
+  rfl
+
+@[simp]
+theorem at?_ok {α : Type u} (s : Step) (x : α) : DecodeError.at? s (.ok x) = .ok x :=
+  rfl
 
 @[simp]
 theorem findLast?_empty {α : Type u} (k : String) : findLast? (#[] : Array (String × α)) k = none :=
@@ -116,49 +139,49 @@ theorem findLast?_pushOpt {α : Type u} [ToJson α] (fields : Array (String × J
   cases o <;> split <;> simp_all [pushOpt, findLast?_push]
 
 @[simp]
-theorem required_some_toJson {α : Type u} [ToJson α] [JsonDecode α] [LawfulDecode α]
-    (pointer : List String) (x : α) : required pointer (some (toJson x)) = .ok x :=
-  decode_toJson pointer x
+theorem required_some_toJson {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α]
+    (key : String) (x : α) : required key (some (toJson x)) = .ok x := by
+  simp [required, fromJson?_toJson]
 
 @[simp]
-theorem optional_map_toJson {α : Type u} [ToJson α] [JsonDecode α] [LawfulDecode α] [NotNullJson α]
-    (pointer : List String) (o : Option α) : optional pointer (o.map toJson) = .ok o := by
+theorem optional_map_toJson {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α]
+    [NotNullJson α] (key : String) (o : Option α) : optional key (o.map toJson) = .ok o := by
   cases o with
   | none => rfl
-  | some x => exact decode_toJson (α := Option α) pointer (some x)
+  | some x =>
+    have := fromJson?_toJson (some x)
+    simp only [optional, Option.map_some]
+    rw [show toJson x = toJson (some x) from rfl, this]
+    rfl
 
 @[simp]
-theorem unknownKeys_empty (pointer : List String) (known : List String) :
-    unknownKeys pointer #[] known = #[] :=
+theorem unknownKeys_empty (known : List String) : unknownKeys #[] known = none :=
   rfl
 
 @[simp]
-theorem unknownKeys_push (pointer : List String) (fields : Array (String × Json))
-    (known : List String) (k : String) (j : Json) (h : k ∈ known) :
-    unknownKeys pointer (fields.push (k, j)) known = unknownKeys pointer fields known := by
-  simp [unknownKeys, h]
+theorem unknownKeys_push (fields : Array (String × Json)) (known : List String) (k : String)
+    (j : Json) (h : k ∈ known) :
+    unknownKeys (fields.push (k, j)) known = unknownKeys fields known := by simp [unknownKeys, h]
 
 @[simp]
-theorem unknownKeys_pushField {α : Type u} [ToJson α] (pointer : List String)
-    (fields : Array (String × Json)) (known : List String) (k : String) (v : α) (h : k ∈ known) :
-    unknownKeys pointer (pushField fields k v) known = unknownKeys pointer fields known :=
-  unknownKeys_push pointer fields known k (toJson v) h
+theorem unknownKeys_pushField {α : Type u} [ToJson α] (fields : Array (String × Json))
+    (known : List String) (k : String) (v : α) (h : k ∈ known) :
+    unknownKeys (pushField fields k v) known = unknownKeys fields known :=
+  unknownKeys_push fields known k (toJson v) h
 
 @[simp]
-theorem unknownKeys_pushTag (pointer : List String) (fields : Array (String × Json))
-    (known : List String) (tag : String) (h : "kind" ∈ known) :
-    unknownKeys pointer (pushTag fields tag) known = unknownKeys pointer fields known :=
-  unknownKeys_push pointer fields known "kind" (.str tag) h
+theorem unknownKeys_pushTag (fields : Array (String × Json)) (known : List String) (tag : String)
+    (h : "kind" ∈ known) : unknownKeys (pushTag fields tag) known = unknownKeys fields known :=
+  unknownKeys_push fields known "kind" (.str tag) h
 
 @[simp]
-theorem unknownKeys_pushOpt {α : Type u} [ToJson α] (pointer : List String)
-    (fields : Array (String × Json)) (known : List String) (k : String) (o : Option α)
-    (h : k ∈ known) :
-    unknownKeys pointer (pushOpt fields k o) known = unknownKeys pointer fields known := by
+theorem unknownKeys_pushOpt {α : Type u} [ToJson α] (fields : Array (String × Json))
+    (known : List String) (k : String) (o : Option α) (h : k ∈ known) :
+    unknownKeys (pushOpt fields k o) known = unknownKeys fields known := by
   cases o <;> simp [pushOpt, h]
 
 @[simp]
-theorem finish_empty {α : Type u} (x : α) : finish #[] x = .ok x :=
+theorem finish_none {α : Type u} (x : α) : finish none x = .ok x :=
   rfl
 
 end Espal

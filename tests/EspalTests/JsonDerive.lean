@@ -6,7 +6,7 @@ public import Json
 meta import Json
 
 /-!
-Tests for `deriving Json`. The derived decoder reports every failure with its JSON Pointer. It
+Tests for `deriving Json`. The derived decoder reports each failure with its JSON Pointer. It
 decides proof fields once the data fields decode, rejects unknown keys and follows the
 optional-field convention. The handler refuses the structures and field types it can't prove a
 round trip for.
@@ -18,9 +18,9 @@ public section
 
 /-- The message from decoding `j` as `α`, or "ok". -/
 def outcome (α : Type) [FromJson α] (j : Json) : String :=
-  match (fromJson? j : Except String α) with
+  match (fromJson? j : Except DecodeError α) with
   | .ok _ => "ok"
-  | .error e => e
+  | .error e => toString e
 
 structure Range where
   lo : Int32
@@ -73,13 +73,13 @@ takes `null` but not a missing key. -/
 #guard
   (do
       let j ← (parse "{\"lo\":1,\"hi\":2,\"note\":null}").toOption
-      (fromJson? j : Except String Range).toOption.map (·.note?)) ==
+      (fromJson? j : Except DecodeError Range).toOption.map (·.note?)) ==
     some none
 
 #guard
   (do
       let j ← (parse "{\"lo\":1,\"hi\":2}").toOption
-      (fromJson? j : Except String Range).toOption.map (·.note?)) ==
+      (fromJson? j : Except DecodeError Range).toOption.map (·.note?)) ==
     some none
 
 #guard
@@ -91,7 +91,7 @@ unknown key in the order the object lists it. -/
 
 #guard
   outcome Range (mkObj [("lo", "x"), ("extra", .null), ("note", 3)]) ==
-    "/lo: expected a number; /hi: missing; /note: expected a string; /extra: unknown key"
+    "/lo: expected a number; /hi: missing; /note: expected a string; /extra: unexpected"
 
 #guard
   outcome Tags
@@ -99,7 +99,7 @@ unknown key in the order the object lists it. -/
         [("tags", .arr #["a", 1, "b", .null]), ("range", mkObj [("lo", 1), ("hi", 0)]),
           ("limit", .num (Number.ofInt (-1)))]) ==
     "/tags/1: expected a string; /tags/3: expected a string; /range: fails the check ok; \
-    /limit: number is not a natural number of a workable size"
+    /limit: out of range: expected a natural number of a workable size"
 
 #guard outcome Range (.arr #[]) == "expected an object"
 
@@ -109,7 +109,7 @@ unknown key in the order the object lists it. -/
 fails. It reports unknown keys beside them. -/
 
 #guard
-  outcome Range (mkObj [("lo", 2), ("hi", 1), ("zz", 0)]) == "fails the check ok; /zz: unknown key"
+  outcome Range (mkObj [("lo", 2), ("hi", 1), ("zz", 0)]) == "fails the check ok; /zz: unexpected"
 
 #guard
   outcome Tags
@@ -120,20 +120,20 @@ fails. It reports unknown keys beside them. -/
 
 #guard outcome Child (mkObj [("x", 3), ("y", 2)]) == "fails the check ok"
 
-/-! A pointer escapes `~` and `/` as RFC 6901 says, and a nested decoder extends the pointer its
-caller passes. -/
+/-! A pointer escapes `~` and `/` as RFC 6901 says, and each failure carries the path to its
+field. -/
 
-#guard outcome Unit' (mkObj [("a/b~c", 1)]) == "/a~1b~0c: unknown key"
+#guard outcome Unit' (mkObj [("a/b~c", 1)]) == "/a~1b~0c: unexpected"
 
 #guard
-  match (decode ["items", "0"] (mkObj [("hi", 1)]) : Except _ Range) with
-  | .error e => e.map (·.pointerString) == #["/items/0/lo"]
+  match (fromJson? (mkObj [("hi", 1)]) : Except DecodeError Range) with
+  | .error e => e.issues.map (fun i => Path.toPointer i.path) == #["/lo"]
   | .ok _ => false
 
 /-! The handler refuses what it can't prove a round trip for. -/
 
 /--
-error: cannot derive Json for HasNat: the field n has type Nat, which has no LawfulDecode instance
+error: cannot derive Json for HasNat: the field n has type Nat, which has no TotalJson instance
 -/
 #guard_msgs in
 structure HasNat where

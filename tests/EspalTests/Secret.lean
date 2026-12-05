@@ -17,7 +17,7 @@ namespace SecretTests
 /-! A secret is read from JSON, and `reveal` gives the value back. -/
 
 #guard
-  match (decode [] (Json.str "hunter2") : Except _ (Secret String)) with
+  match (fromJson? (Json.str "hunter2") : Except DecodeError (Secret String)) with
   | .ok secret => secret.reveal == "hunter2"
   | .error _ => false
 
@@ -89,7 +89,7 @@ def leak (_ : Public) (password : Secret String) : Handler Text := do
 
 /-! ## Bodies that hold a secret
 
-`deriving Json` would write an encoder, so a body with a secret derives `JsonDecode` alone. The
+`deriving Json` would write an encoder, so a body with a secret derives `FromJson` alone. The
 decoder reads fields, decides checks and reports unknown keys as the full one does. -/
 
 structure SignIn where
@@ -97,7 +97,7 @@ structure SignIn where
   password : Secret String
   note? : Option String
   short : name.length ≤ 8
-  deriving JsonDecode
+  deriving FromJson
 
 def signIn (_ : Public) (body : SignIn) : Text :=
   if body.password.reveal == "hunter2" then s!"hello {body.name}" else "no"
@@ -115,14 +115,14 @@ def post (body : String) : Option (UInt16 × String) :=
   post "{\"name\":\"adaadaada\",\"pass\":\"hunter2\"}" ==
     some
       (422,
-        "{\"type\":\"/problems/validation\",\"title\":\"The request body failed validation\",\"status\":422,\"errors\":[{\"pointer\":\"#/password\",\"detail\":\"missing\"},{\"pointer\":\"#/pass\",\"detail\":\"unknown key\"}]}")
+        "{\"type\":\"/problems/validation\",\"title\":\"The request body failed validation\",\"status\":422,\"errors\":[{\"pointer\":\"#/password\",\"detail\":\"missing\"},{\"pointer\":\"#/pass\",\"detail\":\"unexpected\"}]}")
 
 #guard (post "{\"name\":\"adaadaada\",\"password\":\"x\"}").map (·.1) == some 422
 
 /-! The full derive still refuses the same structure, since it would encode the secret. -/
 
 /--
-error: cannot derive Json for Leaky: the field password has type Secret String, which has no LawfulDecode instance
+error: cannot derive Json for Leaky: the field password has type Secret String, which has no TotalJson instance
 -/
 #guard_msgs in
 structure Leaky where
@@ -132,19 +132,19 @@ structure Leaky where
 /-! The decoder alone has its own refusals. -/
 
 /--
-error: cannot derive JsonDecode for Wrapped: the handler takes a structure without parameters
+error: cannot derive FromJson for Wrapped: the handler takes a structure without parameters
 -/
 #guard_msgs in
 structure Wrapped (α : Type) where
   value : α
-  deriving JsonDecode
+  deriving FromJson
 
 /--
-error: cannot derive JsonDecode for Opaque: the field run has type Nat → Nat, which has no JsonDecode instance
+error: cannot derive FromJson for Opaque: the field run has type Nat → Nat, which has no FromJson instance
 -/
 #guard_msgs in
 structure Opaque where
   run : Nat → Nat
-  deriving JsonDecode
+  deriving FromJson
 
 end SecretTests

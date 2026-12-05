@@ -10,7 +10,7 @@ public import EspalJson.Object
 /-!
 # Codecs for recursive types
 
-A recursive type has no `JsonDecode` instance while its decoder is being defined. So the derived
+A recursive type has no `FromJson` instance while its decoder is being defined. So the derived
 decoder reads a field such as `kids : Array Tree` with the functions here, which take the element
 decoder as an argument.
 
@@ -38,42 +38,17 @@ def pushOptJson (fields : Array (String × Json)) (key : String) :
   | none => fields
   | some j => fields.push (key, j)
 
-/-- A required field's value from its lookup, through `d`. -/
-def requiredWith {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) : Option Json → Except (Array DecodeError) α
-  | some j => d pointer j
-  | none => .error #[⟨pointer, "missing"⟩]
+/-- A required field's value from its lookup, through `d`. Failures sit under the key. -/
+def requiredWith {α : Type u} (d : Json → Except DecodeError α) (key : String) :
+    Option Json → Except DecodeError α
+  | some j => DecodeError.at? (.field key) (d j)
+  | none => .error (DecodeError.missing.under (.field key))
 
-/-- An `Option` through `d`, with `null` for `none`. -/
-def optionWith {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) (j : Json) : Except (Array DecodeError) (Option α) :=
-  if j.isNull then .ok none else some <$> d pointer j
-
-/-- An optional field's value from its lookup, through `d`. -/
-def optionalWith {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) : Option Json → Except (Array DecodeError) (Option α)
-  | some j => optionWith d pointer j
+/-- An optional field's value from its lookup, through `d`. `null` gives `none`. -/
+def optionalWith {α : Type u} (d : Json → Except DecodeError α) (key : String) :
+    Option Json → Except DecodeError (Option α)
+  | some j => DecodeError.at? (.field key) (optionOf? d j)
   | none => .ok none
-
-/-- The elements of a JSON array from index `i` on, through `d`. -/
-def elemsWith {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) : Nat → List Json → Except (Array DecodeError) (List α)
-  | _, [] => .ok []
-  | i, j :: js =>
-    (both (d (pointer ++ [toString i]) j) (elemsWith d pointer (i + 1) js)).map fun (a, as) =>
-      a :: as
-
-/-- An array through `d`. -/
-def arrayWith {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) : Json → Except (Array DecodeError) (Array α)
-  | .arr elems => (elemsWith d pointer 0 elems.toList).map List.toArray
-  | _ => .error #[⟨pointer, "expected an array"⟩]
-
-/-- A list through `d`. -/
-def listWith {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) : Json → Except (Array DecodeError) (List α)
-  | .arr elems => elemsWith d pointer 0 elems.toList
-  | _ => .error #[⟨pointer, "expected an array"⟩]
 
 /-! ## Lemmas for the derived proofs -/
 
@@ -96,63 +71,38 @@ theorem findLast?_pushOptJson (fields : Array (String × Json)) (key : String) (
   cases o <;> split <;> simp_all [pushOptJson, findLast?_push]
 
 @[simp]
-theorem unknownKeys_pushJson (pointer : List String) (fields : Array (String × Json))
-    (known : List String) (k : String) (j : Json) (h : k ∈ known) :
-    unknownKeys pointer (pushJson fields k j) known = unknownKeys pointer fields known :=
-  unknownKeys_push pointer fields known k j h
+theorem unknownKeys_pushJson (fields : Array (String × Json)) (known : List String) (k : String)
+    (j : Json) (h : k ∈ known) :
+    unknownKeys (pushJson fields k j) known = unknownKeys fields known :=
+  unknownKeys_push fields known k j h
 
 @[simp]
-theorem unknownKeys_pushOptJson (pointer : List String) (fields : Array (String × Json))
-    (known : List String) (k : String) (o : Option Json) (h : k ∈ known) :
-    unknownKeys pointer (pushOptJson fields k o) known = unknownKeys pointer fields known := by
+theorem unknownKeys_pushOptJson (fields : Array (String × Json)) (known : List String) (k : String)
+    (o : Option Json) (h : k ∈ known) :
+    unknownKeys (pushOptJson fields k o) known = unknownKeys fields known := by
   cases o <;> simp [pushOptJson, h]
 
 @[simp]
-theorem requiredWith_some {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (pointer : List String) (j : Json) : requiredWith d pointer (some j) = d pointer j :=
+theorem requiredWith_some {α : Type u} (d : Json → Except DecodeError α) (key : String) (j : Json) :
+    requiredWith d key (some j) = DecodeError.at? (.field key) (d j) :=
   rfl
 
-theorem elemsWith_map {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (f : α → Json) (pointer : List String) :
-    ∀ (i : Nat) (xs : List α),
-      (∀ x ∈ xs, ∀ p, d p (f x) = .ok x) → elemsWith d pointer i (xs.map f) = .ok xs
-  | _, [], _ => rfl
-  | i, x :: xs, h => by
-    simp only [List.map_cons, elemsWith, h x List.mem_cons_self,
-      elemsWith_map d f pointer (i + 1) xs fun y hy => h y (List.mem_cons_of_mem x hy), both_ok]
-    rfl
+theorem optionOf?_map {α : Type u} (d : Json → Except DecodeError α) (f : α → Json) (o : Option α)
+    (h : ∀ x, o = some x → d (f x) = .ok x) (hnull : ∀ x, f x ≠ .null) :
+    optionOf? d ((o.map f).getD .null) = .ok o := by
+  cases o with
+  | none => rfl
+  | some x => exact Derived.optionOf?_some (hnull x) (h x rfl)
 
-theorem arrayWith_map {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (f : α → Json) (xs : Array α) (h : ∀ x ∈ xs, ∀ p, d p (f x) = .ok x) (pointer : List String) :
-    arrayWith d pointer (.arr (xs.map f)) = .ok xs := by
-  simp only [arrayWith, Array.toList_map]
-  rw [elemsWith_map d f pointer 0 xs.toList fun x hx => h x (by simpa using hx)]
-  rfl
-
-theorem listWith_map {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (f : α → Json) (xs : List α) (h : ∀ x ∈ xs, ∀ p, d p (f x) = .ok x) (pointer : List String) :
-    listWith d pointer (.arr (xs.map f).toArray) = .ok xs := by
-  simp only [listWith]
-  exact elemsWith_map d f pointer 0 xs h
-
-theorem optionWith_map {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (f : α → Json) (o : Option α) (h : ∀ x, o = some x → ∀ p, d p (f x) = .ok x)
-    (hnull : ∀ x, f x ≠ .null) (pointer : List String) :
-    optionWith d pointer ((o.map f).getD .null) = .ok o := by
+theorem optionalWith_map {α : Type u} (d : Json → Except DecodeError α) (f : α → Json)
+    (o : Option α) (h : ∀ x, o = some x → d (f x) = .ok x) (hnull : ∀ x, f x ≠ .null)
+    (key : String) : optionalWith d key (o.map f) = .ok o := by
   cases o with
   | none => rfl
   | some x =>
-    have : (f x).isNull = false := by cases hx : f x <;> simp_all [Json.isNull]
-    simp [optionWith, this, h x rfl]
+    simp only [optionalWith, Option.map_some]
+    rw [Derived.optionOf?_some (hnull x) (h x rfl)]
     rfl
-
-theorem optionalWith_map {α : Type u} (d : List String → Json → Except (Array DecodeError) α)
-    (f : α → Json) (o : Option α) (h : ∀ x, o = some x → ∀ p, d p (f x) = .ok x)
-    (hnull : ∀ x, f x ≠ .null) (pointer : List String) :
-    optionalWith d pointer (o.map f) = .ok o := by
-  cases o with
-  | none => rfl
-  | some x => exact optionWith_map d f (some x) h hnull pointer
 
 /-- A field's value is less deep than the object that holds it, by at least one level. -/
 theorem depth_lt_of_field {fields : Array (String × Json)} {k : String} {v : Json} {n : Nat}

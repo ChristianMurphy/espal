@@ -52,7 +52,7 @@ theorem decodeNat?_toString (n : Nat) (maxDigits : Nat) (h : (toString n).length
     exact ih (fun x hx => hdigits x (List.mem_cons_of_mem c hx)) _
 
 instance : LawfulJson UInt64 where
-  fromJson?_toJson x := by
+  fromJson?_toJson x _ := by
     have hlen : (toString x.toNat).length ≤ 1000 := by
       rw [Nat.toString_eq_repr]
       have :=
@@ -65,11 +65,14 @@ instance : LawfulJson UInt64 where
           if h : n < UInt64.size then
             .ok (UInt64.ofNatLT n h)
           else
-            .error "value is too large for UInt64") =
-        (.ok x : Except String UInt64)
+            .error (.outOfRange "a value that fits in UInt64")) =
+        (.ok x : Except DecodeError UInt64)
     simp only [bignumFromJson?, bignumToJson, getStr?, bind, Except.bind,
       decodeNat?_toString _ _ hlen]
     rw [dite_eq_left x.toNat_lt, UInt64.ofNatLT_toNat]
+
+instance : TotalJson UInt64 :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson UInt64 :=
   ⟨fun _ => nofun⟩
