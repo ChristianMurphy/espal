@@ -13,12 +13,12 @@ path = "../espal-route"
 [[require]]
 name = "routing"
 git = "https://github.com/paulbutcher/lean-routing"
-rev = "v0.15.3"
+rev = "v0.16.0"
 
 [[require]]
 name = "routing-std"
 git = "https://github.com/paulbutcher/lean-routing"
-rev = "v0.15.3"
+rev = "v0.16.0"
 subDir = "std"
 
 [[lean_lib]]
