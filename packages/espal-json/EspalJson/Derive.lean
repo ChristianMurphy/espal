@@ -5,14 +5,14 @@ Authors: Christian Murphy
 -/
 module
 
-public import EspalJson.Recursive
+public import EspalJson.Wire
 public meta import Lean.Elab.Deriving.Basic
 
 /-!
 # `deriving Json`
 
-`deriving Json` writes `ToJson` and `FromJson` instances, and proves lean-json's `LawfulJson` with
-`TotalJson` and `NotNullJson`.
+`deriving Json` writes `ToJson` and `FromJson` instances. It proves lean-json's `LawfulJson` and
+`WireJson`, and Espal's `TotalJson`, `TotalWire` and `NotNullJson`.
 
 - A structure becomes an object with one key per data field, in declaration order. Optional
   fields follow the convention in `EspalJson.Object`.
@@ -24,8 +24,8 @@ The decoder reads every data field and reports each failure. Once they all decod
 each proof field, such as `ok : lo ≤ hi`, and reports each one that fails by its name. It also
 reports every key the type doesn't have.
 
-Each data field's type needs a `TotalJson` instance, and an optional field's type also needs
-`NotNullJson`. A parameter that a data field's type mentions, such as `α` in `items : Array α`,
+Each data field's type needs `TotalJson` and `TotalWire` instances, and an optional field's type
+also needs `NotNullJson`. A parameter that a data field's type mentions, such as `α` in `items : Array α`,
 gets the same instances as arguments of the derived instances. It gets `NotNullJson` only if a
 field needs it.
 
@@ -236,11 +236,16 @@ meta def withCodecInstances {α : Type} (params : List (Expr × Bool)) (k : Meta
                 fun _ => do
                 withLocalDecl `inst .instImplicit (← mkAppOptM ``TotalJson #[p, none, none, none])
                     fun _ => do
-                    if notNull then
-                      withLocalDecl `inst .instImplicit (← mkAppOptM ``NotNullJson #[p, none])
-                          fun _ => withCodecInstances rest k
-                    else
-                      withCodecInstances rest k
+                    withLocalDecl `inst .instImplicit (← mkAppOptM ``Json.WireJson #[p, none])
+                        fun _ => do
+                        withLocalDecl `inst .instImplicit (← mkAppOptM ``TotalWire #[p, none, none])
+                            fun _ => do
+                            if notNull then
+                              withLocalDecl `inst .instImplicit
+                                  (← mkAppOptM ``NotNullJson #[p, none]) fun _ =>
+                                  withCodecInstances rest k
+                            else
+                              withCodecInstances rest k
 
 /-- The first data field without the instances its round trip needs, as a reason to refuse. -/
 meta def missingInstance (declName : Name) (data : Array (Name × Expr)) :
@@ -248,7 +253,9 @@ meta def missingInstance (declName : Name) (data : Array (Name × Expr)) :
   for (f, type) in data do
     let inner ← codecType declName f type
     let optional := (← fieldKey declName f).2
-    for cls in (if optional then [``TotalJson, ``NotNullJson] else [``TotalJson]) do
+    for cls in
+      (if optional then [``TotalJson, ``TotalWire, ``NotNullJson]
+      else [``TotalJson, ``TotalWire]) do
       unless ← hasInstance cls inner do
         return some m!"the field {f} has type {inner}, which has no {.ofConstName cls} instance"
   return none
@@ -321,6 +328,11 @@ meta def encodeStep (acc : Term) (key : String) (optional : Bool) (value : Term)
   if optional then `(Espal.pushOpt $acc $(quote key) $value)
   else `(Espal.pushField $acc $(quote key) $value)
 
+/-- The step of the `FieldsOk` proof that matches `encodeStep`. -/
+meta def wireStep (acc : Term) (key : String) (optional : Bool) (value : Term) : TermElabM Term :=
+  if optional then `(Espal.FieldsOk.pushOpt $acc $(quote key) $value)
+  else `(Espal.FieldsOk.pushField $acc $(quote key) $value)
+
 /-- How the decoder reads one data field, with the type it reads at. -/
 meta def readField (fields : Ident) (key : String) (optional : Bool) (type : Term) :
     TermElabM Term :=
@@ -374,15 +386,18 @@ meta def defHeaders (ps : Params) :
   return (← ps.binders #[``Json.ToJson] false, ← ps.binders #[``Json.FromJson] false)
 
 /--
-The instances at the end of every derived codec. The term `decode` reads a value, and `lawful`
-proves that it reads back what the encoder writes.
+The instances at the end of every derived codec. The term `decode` reads a value, `lawful`
+proves that it reads back what the encoder writes, and `wire` proves that the encoder's output is
+`Wire`.
 -/
-meta def instanceCmds (ps : Params) (T enc : Ident) (decode lawful notNull : Term) :
+meta def instanceCmds (ps : Params) (T enc : Ident) (decode lawful wire notNull : Term) :
     TermElabM (Array Command) := do
   let ty ← ps.applied T
   let (encB, decB) ← defHeaders ps
   let lawB ← ps.binders #[``Json.ToJson, ``Json.FromJson, ``Json.LawfulJson, ``Espal.TotalJson] true
+  let wireB ← ps.binders #[``Json.ToJson, ``Json.WireJson, ``Espal.TotalWire] false
   let roundTrip := mkIdent (← mkFreshUserName `fromJson?_toJson)
+  let wireThm := mkIdent (← mkFreshUserName `wire_toJson)
   return #[←
         `(
 instance $encB:bracketedBinder* : _root_.Json.ToJson $ty :=
@@ -404,6 +419,20 @@ fromJson?_toJson x _ := $roundTrip x),
       ←
         `(
 instance $lawB:bracketedBinder* : Espal.TotalJson $ty :=
+⟨fun _ => trivial⟩),
+      ←
+        `(
+theorem $wireThm:ident $wireB:bracketedBinder* :
+  ∀ x : $ty, Espal.Wire (_root_.Json.ToJson.toJson x) :=
+$wire),
+      ←
+        `(
+instance $wireB:bracketedBinder* : _root_.Json.WireJson $ty where
+canonicalNumbers_toJson x _ := ($wireThm x).1
+uniqueKeys_toJson x _ := ($wireThm x).2),
+      ←
+        `(
+instance $wireB:bracketedBinder* : Espal.TotalWire $ty :=
 ⟨fun _ => trivial⟩),
       ←
         `(
@@ -452,8 +481,10 @@ meta def structureCommands (declName : Name) (data proofs : Array Name) (ps : Pa
   let fields := mkIdent (← mkFreshUserName `fields)
   let keyed ← data.mapM fun f => return (f, ← fieldKey declName f)
   let mut obj ← `((#[] : Array (String × _root_.Json)))
+  let mut ok ← `(Espal.FieldsOk.empty)
   for (f, key, optional) in keyed do
     obj ← encodeStep obj key optional (← `(($self).$(mkIdent f):ident))
+    ok ← wireStep ok key optional (← `(($self).$(mkIdent f):ident))
   let vars ← data.mapM fun f => return mkIdent (← mkFreshUserName f)
   let hyps ← proofs.mapM fun f => return mkIdent (← mkFreshUserName f)
   let reads ←
@@ -477,6 +508,7 @@ meta def structureCommands (declName : Name) (data proofs : Array Name) (ps : Pa
         (← `(fun $self => by
               show $dec ($enc $self) = .ok $self
               simp [$simpArgs,*]))
+        (← `(fun $self => show Espal.Wire ($enc $self) from Espal.wire_obj $ok (by simp)))
         (← `(⟨fun _ => nofun⟩)))
 
 /-- The JSON name of a constructor. -/
@@ -520,6 +552,7 @@ def $dec $decB:bracketedBinder* : _root_.Json → Except _root_.Json.DecodeError
               `(fun $x => by
                   show $dec ($enc $x) = .ok $x
                   cases $x:ident <;> simp [$enc:ident, $dec:ident]))
+            (← `(fun $x => by cases $x:ident <;> exact ⟨rfl, rfl⟩))
             (← `(⟨fun $x => by cases $x:ident <;> nofun⟩)))
 
 /--
@@ -558,6 +591,8 @@ structure TaggedCtor where
   encAlt : TSyntax ``Lean.Parser.Term.matchAlt
   /-- How the round-trip proof handles this constructor. -/
   proofAlt : TSyntax ``Lean.Parser.Term.matchAlt
+  /-- How the `Wire` proof handles this constructor. -/
+  wireAlt : TSyntax ``Lean.Parser.Term.matchAlt
   /-- The tag, and the decoder for an object with that tag. -/
   decode : String × Term
 
@@ -574,6 +609,7 @@ meta def taggedCtor (declName : Name) (ps : Params) (enc dec fields : Ident)
   let decoded ← args.mapM fun (name, _) => return mkIdent (← mkFreshUserName name)
   let mut encPats : Array Term := holes
   let mut obj ← `(Espal.pushTag (#[] : Array (String × _root_.Json)) $(quote s))
+  let mut ok ← `(Espal.FieldsOk.pushTag Espal.FieldsOk.empty $(quote s))
   let mut keys := #["kind"]
   let mut reads := #[]
   let mut vars := #[]
@@ -589,6 +625,7 @@ meta def taggedCtor (declName : Name) (ps : Params) (enc dec fields : Ident)
       let (key, optional) ← fieldKey declName name
       encPats := encPats.push a
       obj ← encodeStep obj key optional a
+      ok ← wireStep ok key optional a
       keys := keys.push key
       reads := reads.push (← readField fields key optional
         (← `(espal_json_arg_type% $ctorApp $(quote i))))
@@ -605,6 +642,9 @@ meta def taggedCtor (declName : Name) (ps : Params) (enc dec fields : Ident)
       | @$C:ident $proofPats* => by
         show $dec ($enc $pattern) = .ok $pattern
         simp [$simpArgs,*])
+    wireAlt := ← `(Lean.Parser.Term.matchAltExpr|
+      | @$C:ident $proofPats* =>
+        show Espal.Wire ($enc $pattern) from Espal.wire_obj $ok (by simp))
     decode := (s, ← decodeObject fields keys reads vars checks.toList
       (← `($ctorApp $decoded*))) }
 
@@ -646,6 +686,10 @@ def $dec $decB:bracketedBinder* : _root_.Json → Except _root_.Json.DecodeError
               `(fun $x =>
                   match $x:ident with
                   $(pieces.map (·.proofAlt)):matchAlt*))
+            (←
+              `(fun $x =>
+                  match $x:ident with
+                  $(pieces.map (·.wireAlt)):matchAlt*))
             (← `(⟨fun $x => by cases $x:ident <;> nofun⟩)))
 
 /-- A structure, or one constructor, as a recursive codec sees it. -/
@@ -749,21 +793,76 @@ meta def recFact (decEnc dec enc encNN n h : Ident) (key : String) (kind : Field
           ← `(Espal.optionalWith_map _ _ _ $hv $encNN))
 
 /--
+The `Wire` fact for one recursive field, from the count one level down, and the step of the
+`FieldsOk` proof that uses it.
+-/
+meta def recWireStep (encWire enc n h : Ident) (acc : Term) (key : String) (optional : Bool)
+    (kind : FieldKind) (a : Ident) : TermElabM (Option (TSyntax `tactic) × Term) := do
+  let hv := mkIdent (← mkFreshUserName `hw)
+  let k := quote key
+  match kind with
+  | .plain =>
+    return (none, ← wireStep acc key optional a)
+  | .direct =>
+    return (some
+          (←
+            `(tactic|
+                have $hv:ident : Espal.Wire ($enc $a) :=
+                  $encWire $n $a (Espal.depth_lt_of_field (k := $k) $h (by simp)))),
+        ← `(Espal.FieldsOk.pushJson $acc $k $hv))
+  | .array =>
+    return (some
+          (←
+            `(tactic|
+                have $hv:ident : ∀ x ∈ $a, Espal.Wire ($enc x) := fun x hx =>
+                  $encWire $n x
+                    (Espal.depth_lt_of_mem_array (Espal.depth_lt_of_field (k := $k) $h (by simp))
+                      hx))),
+        ← `(Espal.FieldsOk.pushJson $acc $k (Espal.wire_arr_map $hv)))
+  | .list =>
+    return (some
+          (←
+            `(tactic|
+                have $hv:ident : ∀ x ∈ $a, Espal.Wire ($enc x) := fun x hx =>
+                  $encWire $n x
+                    (Espal.depth_lt_of_mem_list (Espal.depth_lt_of_field (k := $k) $h (by simp))
+                      hx))),
+        ← `(Espal.FieldsOk.pushJson $acc $k (Espal.wire_arr_list_map $hv)))
+  | .option =>
+    return (some
+          (←
+            `(tactic|
+                have $hv:ident : ∀ x, $a = some x → Espal.Wire ($enc x) := fun x hx =>
+                  $encWire $n x
+                    (Espal.depth_lt_of_eq_some (Espal.depth_lt_of_field (k := $k) $h (by simp))
+                      hx))),
+        ← `(Espal.FieldsOk.pushJson $acc $k (Espal.wire_getD_map $hv)))
+  | .optional =>
+    return (some
+          (←
+            `(tactic|
+                have $hv:ident : ∀ x, $a = some x → Espal.Wire ($enc x) := fun x hx =>
+                  $encWire $n x (Espal.depth_lt_of_field (k := $k) $h (by simp [hx])))),
+        ← `(Espal.FieldsOk.pushOptJsonMap $acc $k $hv))
+
+/--
 What one shape adds to a recursive codec, as alternatives of the encoder, the decoder and the
-proof.
+proofs.
 -/
 structure RecPieces where
   /-- How the encoder writes this shape. -/
   encAlt : TSyntax ``Lean.Parser.Term.matchAlt
   /-- How the round-trip proof handles this shape. -/
   proofAlt : TSyntax ``Lean.Parser.Term.matchAlt
+  /-- How the `Wire` proof handles this shape. -/
+  wireAlt : TSyntax ``Lean.Parser.Term.matchAlt
   /-- The tag, if the codec is tagged, and the decoder for an object of this shape. -/
   decode : String × Term
 
 open TSyntax.Compat in
 /-- What one shape adds to a recursive codec. -/
 meta def recPieces (declName : Name) (ps : Params) (ty : Term)
-    (enc dec decEnc encNN fields n h : Ident) (tagged : Bool) (shape : RecShape) :
+    (enc dec decEnc encNN encWire fields n h : Ident) (tagged : Bool) (shape : RecShape) :
     TermElabM RecPieces := do
   let holes ← ps.idents.mapM fun _ => `(_)
   let paramIdents := ps.idents
@@ -788,6 +887,10 @@ meta def recPieces (declName : Name) (ps : Params) (ty : Term)
   let mut obj ←
     if tagged then `(Espal.pushTag (#[] : Array (String × _root_.Json)) $(quote s))
     else `((#[] : Array (String × _root_.Json)))
+  let mut ok ←
+    if tagged then `(Espal.FieldsOk.pushTag Espal.FieldsOk.empty $(quote s))
+    else `(Espal.FieldsOk.empty)
+  let mut wireFacts : Array (TSyntax `tactic) := #[]
   let mut keys := if tagged then #["kind"] else #[]
   let mut reads := #[]
   let mut vars := #[]
@@ -805,6 +908,10 @@ meta def recPieces (declName : Name) (ps : Params) (ty : Term)
       let (key, optional) ← fieldKey declName name
       encPats := encPats.push a
       obj ← recEncodeStep enc obj key optional kind a
+      let (fact?, step) ← recWireStep encWire enc n h ok key optional kind a
+      ok := step
+      if let some fact := fact? then
+        wireFacts := wireFacts.push fact
       keys := keys.push key
       reads := reads.push (← recReadField dec n fields key optional kind
         (← argType name i #[]))
@@ -822,10 +929,14 @@ meta def recPieces (declName : Name) (ps : Params) (ty : Term)
   let unfold ← `(tactic| simp only [$enc:ident, Option.attach_map_val] at $h:ident ⊢)
   let finish ← `(tactic| simp [$simpArgs,*])
   let tactics := #[unfold] ++ facts ++ #[finish]
+  let wireTactics :=
+    #[unfold] ++ wireFacts ++ #[← `(tactic| exact Espal.wire_obj $ok (by simp))]
   return {
     encAlt := ← `(Lean.Parser.Term.matchAltExpr| | $(← build encPats true) => _root_.Json.obj $obj)
     proofAlt := ← `(Lean.Parser.Term.matchAltExpr|
       | $n + 1, $pattern, $h => by $[$tactics]*)
+    wireAlt := ← `(Lean.Parser.Term.matchAltExpr|
+      | $n + 1, $pattern, $h => by $[$wireTactics]*)
     decode := (s, ← decodeObject fields keys reads vars checks.toList value) }
 
 open TSyntax.Compat in
@@ -844,6 +955,8 @@ meta def recursiveCommands (declName : Name) (ps : Params) (tagged : Bool)
   let dec := mkIdent (← mkFreshUserName `decodeJson)
   let decEnc := mkIdent (← mkFreshUserName `decodeJson_encodeJson)
   let encNN := mkIdent (← mkFreshUserName `encodeJson_ne_null)
+  let encWire := mkIdent (← mkFreshUserName `encodeJson_wire)
+  let wireB ← ps.binders #[``Json.ToJson, ``Json.WireJson, ``Espal.TotalWire] false
   let fields := mkIdent (← mkFreshUserName `fields)
   let tag := mkIdent (← mkFreshUserName `tag)
   let failures := mkIdent (← mkFreshUserName `failures)
@@ -851,7 +964,7 @@ meta def recursiveCommands (declName : Name) (ps : Params) (tagged : Bool)
   let h := mkIdent (← mkFreshUserName `h)
   let j := mkIdent (← mkFreshUserName `j)
   let x := mkIdent (← mkFreshUserName `x)
-  let pieces ← shapes.mapM (recPieces declName ps ty enc dec decEnc encNN fields n h tagged)
+  let pieces ← shapes.mapM (recPieces declName ps ty enc dec decEnc encNN encWire fields n h tagged)
   let body ←
     if tagged then do
       let expected := quote s!"expected one of {", ".intercalate (pieces.toList.map (·.decode.1))}"
@@ -883,10 +996,15 @@ meta def recursiveCommands (declName : Name) (ps : Params) (tagged : Bool)
             ∀ (n : Nat) (x : $ty),
               (_root_.Json.depth ($enc x)) < n → $dec n ($enc x) = .ok x
           | 0, _, $h => absurd $h (Nat.not_lt_zero _)
-          $(pieces.map (·.proofAlt)):matchAlt*)] ++
+          $(pieces.map (·.proofAlt)):matchAlt*),
+    ← `(theorem $encWire $wireB:bracketedBinder* :
+            ∀ (n : Nat) (x : $ty), (_root_.Json.depth ($enc x)) < n → Espal.Wire ($enc x)
+          | 0, _, $h => absurd $h (Nat.not_lt_zero _)
+          $(pieces.map (·.wireAlt)):matchAlt*)] ++
     (← instanceCmds ps T enc
         (← `(fun $j => $dec (_root_.Json.depth $j + 1) $j))
         (← `(fun $x => $decEnc _ $x (Nat.lt_succ_self _)))
+        (← `(fun $x => $encWire _ $x (Nat.lt_succ_self _)))
         (← `(⟨$encNN⟩)))
 
 /-- The commands for the derived codec, in the order they run. -/

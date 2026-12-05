@@ -49,31 +49,31 @@ class NotNullJson (α : Type u) [ToJson α] : Prop where
 instance [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α] [NotNullJson α] :
     TotalJson (Option α)
 
-/-- Every number in `j` is exactly a finite IEEE 754 double. -/
-def DoubleNumbers (j : Json) : Prop :=
-  ∀ n ∈ j.numbers, ∃ f : Float, Number.ofFloat? f = some n
+/-- lean-json's class. What `toJson` writes prints as text the parser reads back unchanged. -/
+class WireJson (α : Type u) [ToJson α] where
+  Valid : α → Prop := fun _ => True
+  canonicalNumbers_toJson : ∀ x, Valid x → CanonicalNumbers (toJson x)
+  uniqueKeys_toJson : ∀ x, Valid x → UniqueKeys (toJson x)
 
-/-- What `toJson` writes prints as text that the parser, and a JavaScript reader, read back
-unchanged. -/
-class WireJson (α : Type u) [ToJson α] : Prop where
-  canonicalNumbers (x : α) : (toJson x).CanonicalNumbers
-  uniqueKeys (x : α) : (toJson x).UniqueKeys
-  doubleNumbers (x : α) : DoubleNumbers (toJson x)
+/-- Every value is one `WireJson` covers. -/
+class TotalWire (α : Type u) [ToJson α] [WireJson α] : Prop where
+  valid (x : α) : WireJson.Valid x
 
 /-- The full trip through text, with the parser's default settings. -/
-theorem fromJson?_parse_compress [ToJson α] [FromJson α] [LawfulJson α] [WireJson α]
-    (x : α) (hdepth : (toJson x).depth ≤ 1024) :
-    ((parse (compress (toJson x))).toOption.bind
-      fun j => (fromJson? j : Except String α).toOption) = some x
+theorem Espal.fromJson?_parse_compress [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α]
+    [WireJson α] [TotalWire α] (x : α)
+    (hdig : Spec.NumbersFit 1000 (compress (toJson x)).toList)
+    (hdepth : depth (toJson x) ≤ 1024) :
+    ∃ j, parse (compress (toJson x)) = .ok j ∧ fromJson? j = .ok x
 ```
 
 - `LawfulJson` covers the trip from a value to a tree and back. `deriving Json` proves it with `Valid` left at its default, and then proves `TotalJson`.
-- The `WireJson` class and the text theorem below are Espal's earlier design. lean-json 0.5.0 has its own `WireJson` and `fromJson?_parse_compress`, and Espal has yet to move to them.
 - `Option α` writes `none` as `null`, so `none` and `some none` share an encoding in `Option (Option α)`. `NotNullJson α` rules that out, and the `Option` instance needs it.
-- `WireJson` adds what printing and parsing need. A number has one spelling, and no object repeats a key.
-- `DoubleNumbers` covers JavaScript readers. `JSON.parse` rounds each number to the nearest double, so a number that is already a double reads back unchanged. Lean can't prove a claim about JavaScript, so a Node test checks the values Espal prints.
-- Depth appears once, as the theorem's hypothesis, since no class can bound the depth of every value of a recursive type.
-- The theorem covers the default settings, which keep the 1,000-digit limit. `parse_compress` holds only with that limit off. The longest exact decimal of a double has 767 digits, so `DoubleNumbers` keeps every number within the limit. The proof needs one more lemma in lean-json, which covers parsing under a digit limit.
+- `WireJson` adds what printing and parsing need. A number has one spelling, and no object repeats a key. `deriving Json` proves it, and then proves `TotalWire`.
+- `Json` and `Number` have no `TotalWire` instance. A `Json` value can repeat a key, and a `Number` can have a second spelling. A derived type can't hold a field of either type.
+- `hdig` says each printed number has at most 1,000 digits. lean-json states it about the printed text, and Espal has no lemma yet that gives it from a type's instances. That lemma needs lean-json's printer proofs, so it belongs in lean-json.
+- `hdepth` stays a hypothesis, since no class can bound the depth of every value of a recursive type.
+- The theorem says nothing about JavaScript readers. `JSON.parse` rounds each number to the nearest double. `Int32` and `Small` values are exact doubles.
 
 ## Changes offered upstream
 

@@ -203,6 +203,66 @@ info: 'Espal.instLawfulJsonInt32_espalJson' depends on axioms: [propext, Classic
 #print axioms Espal.instTotalJsonSmall
 
 /--
+info: @Espal.TotalWire.valid : ∀ {α : Type u_1} {inst : Json.ToJson α} {inst_1 : Json.WireJson α} [self : Espal.TotalWire α]
+  (x : α), Json.WireJson.Valid x
+-/
+#guard_msgs in
+#check @Espal.TotalWire.valid
+
+/--
+info: @Espal.fromJson?_parse_compress : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.FromJson α]
+  [inst_2 : Json.LawfulJson α] [Espal.TotalJson α] [inst_4 : Json.WireJson α] [Espal.TotalWire α] (x : α),
+  Json.Spec.NumbersFit 1000 (Json.toJson x).compress.toList →
+    (Json.toJson x).depth ≤ 1024 →
+      ∃ j, Json.parse (Json.toJson x).compress = Except.ok j ∧ Json.fromJson? j = Except.ok x
+-/
+#guard_msgs in
+#check @Espal.fromJson?_parse_compress
+
+/--
+info: 'Espal.fromJson?_parse_compress' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.fromJson?_parse_compress
+
+/--
+info: @Espal.instTotalWireOption : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.WireJson α] [Espal.TotalWire α],
+  Espal.TotalWire (Option α)
+-/
+#guard_msgs in
+#check @Espal.instTotalWireOption
+
+/--
+info: @Espal.instTotalWireArray : ∀ {α : Type u_1} [inst : Json.ToJson α] [inst_1 : Json.WireJson α] [Espal.TotalWire α],
+  Espal.TotalWire (Array α)
+-/
+#guard_msgs in
+#check @Espal.instTotalWireArray
+
+/--
+info: @Espal.instTotalWireProd : ∀ {α : Type u_1} {β : Type u_2} [inst : Json.ToJson α] [inst_1 : Json.WireJson α]
+  [Espal.TotalWire α] [inst_3 : Json.ToJson β] [inst_4 : Json.WireJson β] [Espal.TotalWire β], Espal.TotalWire (α × β)
+-/
+#guard_msgs in
+#check @Espal.instTotalWireProd
+
+/--
+info: 'Espal.instWireJsonInt32_espalJson' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.instWireJsonInt32_espalJson
+
+/--
+info: 'Espal.instWireJsonInt64_espalJson' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.instWireJsonInt64_espalJson
+
+/-- info: 'Espal.instWireJsonSmall' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.instWireJsonSmall
+
+/--
 info: Espal.decimalInt?_toString : ∀ (i : Int) (maxLength : Nat),
   (toString i).length ≤ maxLength → Espal.decimalInt? (toString i) maxLength = some i
 -/

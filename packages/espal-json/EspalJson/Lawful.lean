@@ -13,7 +13,7 @@ public import Json.Lawful
 lean-json's `LawfulJson α` says that decoding what `toJson` writes gives the value back, for each
 value its `Valid` admits. `TotalJson α` says `Valid` admits every value of `α`, so
 `Espal.fromJson?_toJson` holds with no premise. It covers the trip from a value to a `Json` tree
-and back. Printing and parsing are a separate step, which lean-json's `WireJson` covers.
+and back. Printing and parsing are a separate step, which `EspalJson.Wire` covers.
 
 `Nat` and `Int` have no `TotalJson` instance. lean-json's decoder refuses a number that ends in
 more than a thousand zeros, so their round trip holds only below that bound.

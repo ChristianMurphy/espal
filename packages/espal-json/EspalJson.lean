@@ -19,6 +19,7 @@ public import EspalJson.Reply
 public import EspalJson.Secret
 public import EspalJson.Small
 public import EspalJson.UInt64
+public import EspalJson.Wire
 
 /-!
 # espal-json
