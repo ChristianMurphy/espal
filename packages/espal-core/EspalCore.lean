@@ -11,6 +11,7 @@ public import EspalCore.Costs
 public import EspalCore.Effect
 public import EspalCore.EffectRun
 public import EspalCore.Handler
+public import EspalCore.Once
 public import EspalCore.Query
 public import EspalCore.ReadOnly
 public import EspalCore.Reply

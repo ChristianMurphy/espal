@@ -328,11 +328,20 @@ The single libuv loop thread may saturate before the handlers do. Accepting and 
 
 ### Retries don't duplicate writes
 
-We plan to prove that a write carrying an idempotency key runs at most once per key. The key and the write commit in one transaction under a unique constraint.
+`once key ss` sends the statements `ss` so that they take effect only when `key` wasn't used before. A first use returns the rows of each statement. A later use returns `.repeated` and writes nothing, and the handler chooses what to answer. A key holds a scope, which names the operation, and the client's text of 1 to 255 bytes.
 
-The guarantee breaks when the key commits outside the write's transaction. It also breaks for effects outside Postgres, such as an email or a webhook, which need a transactional outbox.
+`keys_nodup` shows that no run of any program commits one key twice. `once_fresh`, `once_repeated` and `once_error` say what one `once` does. A refused write records no key, so the client can try again. `costs_once` counts the key's own statement against the [statement budget](#statement-budget), and a `GET` row refuses a handler that calls `once`.
 
-A fault test kills processes under load while clients retry, then counts rows.
+These theorems describe the `World` that tests and proofs run against. On Postgres the key is a row under a unique constraint, sent before the write [in one transaction](#writes-take-effect-together). `lake exe postgres-test` checks that against a real server, where twenty requests race on one key and one of them writes.
+
+The guarantee has these gaps:
+
+- A handler builds the key from its path or body. Reading the `Idempotency-Key` header is still to come.
+- The same key with a different request reads as a repeat. Telling the two apart needs a stored fingerprint of the request.
+- Keys never expire, since no job removes old ones yet. An app creates the key table with `IdempotencyKey.table` until migrations exist.
+- The guarantee breaks when the key commits outside the write's transaction. It also breaks for effects outside Postgres, such as an email or a webhook, which need a transactional outbox.
+
+A fault test that kills processes under load while clients retry, then counts rows, is still to come.
 
 ### Every endpoint checks permission
 

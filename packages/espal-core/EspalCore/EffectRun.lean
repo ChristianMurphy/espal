@@ -64,6 +64,8 @@ def Op.perform (database : Database) : {β : Type} → Op β → Async β
   | _, .query? s => database.query s
   | _, .statement? s => database.statement s
   | _, .atomically ss => database.atomically ss
+  | _, .once key ss => do
+    return Once.ofBatch (← database.atomically (key.statement :: ss))
 
 /-- Runs `x` against the machine, with `database` running its statements. -/
 def Eff.run {α : Type} (x : Eff α) (database : Database := .none) : Async α :=

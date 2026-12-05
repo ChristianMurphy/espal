@@ -430,6 +430,70 @@ info: Espal.atomically_error (ss : List Espal.Statement) (world : Espal.World) (
 #print axioms Espal.atomically_error
 
 /--
+info: Espal.costs_once (key : Espal.IdempotencyKey) (ss : List Espal.Statement) :
+  Espal.Costs (Espal.once key ss) (ss.length + 1)
+-/
+#guard_msgs in
+#check Espal.costs_once
+
+/-- info: 'Espal.costs_once' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.costs_once
+
+/--
+info: Espal.keys_nodup {α : Type} {x : Espal.Eff α} (world : Espal.World) (h : world.keys.Nodup) :
+  (x.eval world).snd.keys.Nodup
+-/
+#guard_msgs in
+#check Espal.keys_nodup
+
+/-- info: 'Espal.keys_nodup' depends on axioms: [propext, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.keys_nodup
+
+/--
+info: Espal.once_repeated (key : Espal.IdempotencyKey) (ss : List Espal.Statement) (world : Espal.World)
+  (h : key ∈ world.keys) :
+  ((Espal.once key ss).eval world).fst = Except.ok Espal.Once.repeated ∧
+    ((Espal.once key ss).eval world).snd.committed = world.committed ∧
+      ((Espal.once key ss).eval world).snd.keys = world.keys
+-/
+#guard_msgs in
+#check Espal.once_repeated
+
+/-- info: 'Espal.once_repeated' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.once_repeated
+
+/--
+info: Espal.once_fresh (key : Espal.IdempotencyKey) (ss : List Espal.Statement) (world : Espal.World) (rows : List Espal.Rows)
+  (h : ((Espal.once key ss).eval world).fst = Except.ok (Espal.Once.fresh rows)) :
+  ¬key ∈ world.keys ∧
+    rows.length = ss.length ∧
+      ((Espal.once key ss).eval world).snd.committed = world.committed ++ key.statement :: ss ∧
+        ((Espal.once key ss).eval world).snd.keys = world.keys ++ [key]
+-/
+#guard_msgs in
+#check Espal.once_fresh
+
+/-- info: 'Espal.once_fresh' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.once_fresh
+
+/--
+info: Espal.once_error (key : Espal.IdempotencyKey) (ss : List Espal.Statement) (world : Espal.World) (e : Espal.DbError)
+  (h : ((Espal.once key ss).eval world).fst = Except.error e) :
+  ((Espal.once key ss).eval world).snd.committed = world.committed ∧
+    ((Espal.once key ss).eval world).snd.keys = world.keys
+-/
+#guard_msgs in
+#check Espal.once_error
+
+/-- info: 'Espal.once_error' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.once_error
+
+/--
 info: Espal.Link.toString_local (link : Espal.Link) :
   link.toString.toList.head? = some '/' ∧ link.toString.toList[1]? ≠ some '/' ∧ link.toString.toList[1]? ≠ some '\\'
 -/

@@ -114,6 +114,11 @@ theorem costs_statement? (s : Statement) : Costs (statement? s) 1 :=
 theorem costs_atomically (ss : List Statement) : Costs (atomically ss) ss.length :=
   ⟨Nat.le_refl ss.length, fun _ => trivial⟩
 
+/-- A write under a key costs one for each of its statements, and one for the key. -/
+theorem costs_once (key : IdempotencyKey) (ss : List Statement) :
+    Costs (once key ss) (ss.length + 1) :=
+  ⟨Nat.le_refl (ss.length + 1), fun _ => trivial⟩
+
 /-- A sequence costs at most its first part plus the most its rest can cost. -/
 theorem costs_bind {α β : Type} (x : Eff α) (k : α → Eff β) {m j : Nat} (hx : Costs x m)
     (hk : ∀ a, Costs (k a) j) : Costs (x >>= k) (m + j) :=
