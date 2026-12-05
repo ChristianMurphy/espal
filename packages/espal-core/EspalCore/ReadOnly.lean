@@ -68,6 +68,27 @@ theorem ReadOnly.written_eq {α : Type} {x : Eff α} (h : ReadOnly x) (world : W
     (x.eval world).2.written = world.written :=
   ReadOnly.run_written_eq x h world
 
+/-- A run of a program that only reads leaves every write that took effect as it was. -/
+theorem ReadOnly.run_committed_eq :
+    {α : Type} →
+      {w : Wp α} →
+      (x : FreerD Op opWp α w) →
+      ReadOnly x → (world : World) → (run x world).2.committed = world.committed
+  | _, _, .pure _, _, _ => rfl
+  | _, _, .bindE e f, h, world => by
+    have h' : e.reads = true ∧ ∀ b, ReadOnly (f b) := h
+    have step :
+      run (FreerD.bindE e f) world = run (f (Op.answer e world).1) (Op.answer e world).2 := rfl
+    rw [step, ReadOnly.run_committed_eq (f (Op.answer e world).1) (h'.2 _) (Op.answer e world).2]
+    have hreads := h'.1
+    cases e <;> simp_all [Op.answer, Op.reads]
+  | _, _, .weaken _ x, h, world => ReadOnly.run_committed_eq x h world
+
+/-- A run of `x` changes nothing in the database, from any world. -/
+theorem ReadOnly.committed_eq {α : Type} {x : Eff α} (h : ReadOnly x) (world : World) :
+    (x.eval world).2.committed = world.committed :=
+  ReadOnly.run_committed_eq x h world
+
 /-! ## Each way to build a program
 
 `EspalCore.Budget` walks a handler and combines these into a proof that it only reads. -/
@@ -85,6 +106,9 @@ theorem readOnly_log (line : String) : ReadOnly (log line) :=
   ⟨rfl, fun _ => trivial⟩
 
 theorem readOnly_query (s : Statement) : ReadOnly (query s) :=
+  ⟨rfl, fun _ => trivial⟩
+
+theorem readOnly_query? (s : Statement) : ReadOnly (query? s) :=
   ⟨rfl, fun _ => trivial⟩
 
 theorem readOnly_bind {α β : Type} (x : Eff α) (k : α → Eff β) (hx : ReadOnly x)

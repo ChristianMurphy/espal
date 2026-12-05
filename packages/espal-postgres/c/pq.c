@@ -106,6 +106,38 @@ LEAN_EXPORT lean_obj_res espal_pq_connect(b_lean_obj_arg conninfo, uint8_t read_
   return lean_io_result_mk_ok(lean_alloc_external(pq_class, pq));
 }
 
+// Ends a send: counts the sync that was queued, flushes, and wakes the reader when it must. The
+// caller holds the mutex, and this releases it. `ok` says whether every libpq call so far worked.
+static lean_obj_res pq_flush(pq_t *pq, int ok) {
+  if (!ok) {
+    lean_obj_res e = io_error(PQerrorMessage(pq->conn));
+    pthread_mutex_unlock(&pq->mu);
+    return e;
+  }
+  pq->inflight++;
+  int f, took_input = 0;
+  while ((f = PQflush(pq->conn)) == 1) {
+    // The server may wait for us to read before it reads more, so take input while flushing.
+    struct pollfd p = {PQsocket(pq->conn), POLLIN | POLLOUT, 0};
+    if (poll(&p, 1, -1) < 0) continue;
+    if (p.revents & POLLIN) {
+      took_input = 1;
+      if (!PQconsumeInput(pq->conn)) {
+        f = -1;
+        break;
+      }
+    }
+  }
+  lean_obj_res result =
+      f < 0 ? io_error(PQerrorMessage(pq->conn)) : lean_io_result_mk_ok(lean_box(0));
+  // The reader waits on the socket, so a reply wakes it. Input taken here no longer makes the
+  // socket readable, and a failure has no reply, so those two cases wake it by hand.
+  if (took_input || f < 0) pq_wake(pq);
+  pthread_mutex_unlock(&pq->mu);
+  return result;
+}
+
+
 // Sends one statement with text parameters, followed by a sync, and flushes it. With an empty
 // `name` the server parses the text for this one use. With a name it runs the prepared statement
 // of that name, and `prepare` says to prepare it from the text first, in the same batch.
@@ -137,32 +169,46 @@ LEAN_EXPORT lean_obj_res espal_pq_send(b_lean_obj_arg obj, b_lean_obj_arg sql, b
   }
   ok = ok && PQpipelineSync(pq->conn);
   free(values);
-  if (!ok) {
-    lean_obj_res e = io_error(PQerrorMessage(pq->conn));
+  return pq_flush(pq, ok);
+}
+
+// Sends several statements with text parameters and one sync after the last, and flushes them.
+// The server runs statements up to a sync in one transaction, so they take effect together or
+// not at all. Each text is parsed for this one use.
+LEAN_EXPORT lean_obj_res espal_pq_send_batch(b_lean_obj_arg obj, b_lean_obj_arg sqls,
+                                             b_lean_obj_arg paramss) {
+  pq_t *pq = pq_of(obj);
+  size_t count = lean_array_size(sqls);
+  if (count == 0 || lean_array_size(paramss) != count)
+    return io_error("a batch needs a statement, and parameters for each");
+  size_t most = 0;
+  for (size_t i = 0; i < count; i++) {
+    size_t n = lean_array_size(lean_array_get_core(paramss, i));
+    if (n > 65535) return io_error("a statement takes at most 65535 parameters");
+    if (n > most) most = n;
+  }
+  const char **values = NULL;
+  if (most > 0) {
+    values = (const char **)malloc(most * sizeof(char *));
+    if (values == NULL) return io_error("out of memory");
+  }
+  pthread_mutex_lock(&pq->mu);
+  if (pq->closed) {
     pthread_mutex_unlock(&pq->mu);
-    return e;
+    free(values);
+    return io_error("the connection is closed");
   }
-  pq->inflight++;
-  int f, took_input = 0;
-  while ((f = PQflush(pq->conn)) == 1) {
-    // The server may wait for us to read before it reads more, so take input while flushing.
-    struct pollfd p = {PQsocket(pq->conn), POLLIN | POLLOUT, 0};
-    if (poll(&p, 1, -1) < 0) continue;
-    if (p.revents & POLLIN) {
-      took_input = 1;
-      if (!PQconsumeInput(pq->conn)) {
-        f = -1;
-        break;
-      }
-    }
+  int ok = 1;
+  for (size_t i = 0; ok && i < count; i++) {
+    b_lean_obj_arg params = lean_array_get_core(paramss, i);
+    size_t n = lean_array_size(params);
+    for (size_t j = 0; j < n; j++) values[j] = lean_string_cstr(lean_array_get_core(params, j));
+    ok = PQsendQueryParams(pq->conn, lean_string_cstr(lean_array_get_core(sqls, i)), (int)n, NULL,
+                           values, NULL, NULL, 0);
   }
-  lean_obj_res result =
-      f < 0 ? io_error(PQerrorMessage(pq->conn)) : lean_io_result_mk_ok(lean_box(0));
-  // The reader waits on the socket, so a reply wakes it. Input taken here no longer makes the
-  // socket readable, and a failure has no reply, so those two cases wake it by hand.
-  if (took_input || f < 0) pq_wake(pq);
-  pthread_mutex_unlock(&pq->mu);
-  return result;
+  ok = ok && PQpipelineSync(pq->conn);
+  free(values);
+  return pq_flush(pq, ok);
 }
 
 // The rows of a result as `Array (Array (Option String))`.
@@ -186,14 +232,20 @@ static lean_obj_res rows_of(const PGresult *r) {
   return out;
 }
 
-// `Except.error (sqlstate, message, first)` for a statement the server refused. `first` says
-// that no step of the statement succeeded before the refusal, so a prepare sent with it failed.
+// `Except.error (sqlstate, message, detail, first)` for a statement the server refused. `detail`
+// is the constraint the server named, or else the column, or the empty string. `first` says that
+// no step of the statement succeeded before the refusal, so a prepare sent with it failed.
 static lean_obj_res refused_of(const PGresult *r, int first) {
   const char *state = PQresultErrorField(r, PG_DIAG_SQLSTATE);
   const char *message = PQresultErrorField(r, PG_DIAG_MESSAGE_PRIMARY);
+  const char *detail = PQresultErrorField(r, PG_DIAG_CONSTRAINT_NAME);
+  if (detail == NULL) detail = PQresultErrorField(r, PG_DIAG_COLUMN_NAME);
+  lean_object *last = lean_alloc_ctor(0, 2, 0);
+  lean_ctor_set(last, 0, lean_mk_string(detail ? detail : ""));
+  lean_ctor_set(last, 1, lean_box(first ? 1 : 0));
   lean_object *tail = lean_alloc_ctor(0, 2, 0);
   lean_ctor_set(tail, 0, lean_mk_string(message ? message : PQresultErrorMessage(r)));
-  lean_ctor_set(tail, 1, lean_box(first ? 1 : 0));
+  lean_ctor_set(tail, 1, last);
   lean_object *triple = lean_alloc_ctor(0, 2, 0);
   lean_ctor_set(triple, 0, lean_mk_string(state ? state : ""));
   lean_ctor_set(triple, 1, tail);
@@ -202,10 +254,10 @@ static lean_obj_res refused_of(const PGresult *r, int first) {
   return error;
 }
 
-// Blocks until the next statement's results are complete, and returns them as
-// `Except (String × String × Bool) Rows`. A statement sent with a prepare has two results. The
-// answer is the first refusal if there is one, and the last result otherwise. A lost connection
-// is an IO error.
+// Blocks until the results up to the next sync are complete, and returns them as
+// `Except (String × String × String × Bool) (Array Rows)`. A statement sent with a prepare has
+// two results, and a batch has one for each statement. The answer is the first refusal if there
+// is one, and every result in order otherwise. A lost connection is an IO error.
 LEAN_EXPORT lean_obj_res espal_pq_next(b_lean_obj_arg obj) {
   pq_t *pq = pq_of(obj);
   lean_object *answer = NULL;
@@ -243,13 +295,15 @@ LEAN_EXPORT lean_obj_res espal_pq_next(b_lean_obj_arg obj) {
       }
       if (st == PGRES_TUPLES_OK || st == PGRES_COMMAND_OK) {
         if (!refused) {
-          if (answer) lean_dec(answer);
-          answer = lean_alloc_ctor(1, 1, 0);
-          lean_ctor_set(answer, 0, rows_of(r));
+          if (answer == NULL) {
+            answer = lean_alloc_ctor(1, 1, 0);
+            lean_ctor_set(answer, 0, lean_mk_empty_array());
+          }
+          lean_ctor_set(answer, 0, lean_array_push(lean_ctor_get(answer, 0), rows_of(r)));
           succeeded++;
         }
       } else if (st == PGRES_PIPELINE_ABORTED) {
-        // A step after a refused one in the same statement. The refusal is the answer.
+        // A step after a refused one before the same sync. The refusal is the answer.
       } else if (st == PGRES_FATAL_ERROR && PQstatus(pq->conn) == CONNECTION_OK) {
         if (!refused) {
           if (answer) lean_dec(answer);

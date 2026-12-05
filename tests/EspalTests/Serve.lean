@@ -180,10 +180,11 @@ the request gets `500` with no detail about the cause. -/
     let uri ← parseTarget "/count"
     let body ← Async.block Body.empty
     let seen ← IO.mkRef ([] : List Statement)
-    let record (s : Statement) : Async Rows := do
+    let record (s : Statement) : Async Answer := do
       seen.modify (· ++ [s])
-      return #[#[some "3"]]
-    let database : Database := { query := record, statement := record }
+      return .ok #[#[some "3"]]
+    let database : Database :=
+      { query := record, statement := record, atomically := fun _ => return .ok [] }
     let response ←
       Async.block <|
           ContextAsync.run do

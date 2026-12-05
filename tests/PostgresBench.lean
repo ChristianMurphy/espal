@@ -13,9 +13,17 @@ sets none.
 
 open Espal Espal.Postgres Std.Async
 
+/-- The rows of a read, which fails when Postgres refuses it. -/
+def Espal.Database.read (database : Database) (s : Statement) : Async Rows := do
+  (← database.query s).orFail
+
+/-- The rows of a write, which fails when Postgres refuses it. -/
+def Espal.Database.write (database : Database) (s : Statement) : Async Rows := do
+  (← database.statement s).orFail
+
 /-- Looks up one `world` row and returns the id it holds. -/
 def lookup (database : Database) (id : Nat) : Async Nat := do
-  let rows ← database.query ⟨"SELECT id, randomnumber FROM world WHERE id = $1", #[toString id]⟩
+  let rows ← database.read ⟨"SELECT id, randomnumber FROM world WHERE id = $1", #[toString id]⟩
   match (rows[0]?).bind (·[0]?) with
   | some (some text) =>
     return text.toNat?.getD 0

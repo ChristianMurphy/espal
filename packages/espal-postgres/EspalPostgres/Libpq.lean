@@ -10,9 +10,10 @@ public import EspalCore.Effect
 /-!
 # The libpq binding
 
-Four C functions in `c/pq.c` drive one libpq connection in pipeline mode. `send` writes a
+Five C functions in `c/pq.c` drive one libpq connection in pipeline mode. `send` writes a
 statement without waiting for its result, and `next` blocks until the next result is complete.
-Results come back in the order the statements were sent. `send` can prepare a statement under a
+Results come back in the order the statements were sent. `sendBatch` writes several statements
+that the server runs in one transaction. `send` can prepare a statement under a
 name and run it by that name later, so the server parses and plans its text once.
 
 Lean never checks this code. `lake exe postgres-test` runs it against a real server.
@@ -36,13 +37,21 @@ def Raw : Type :=
 instance : Nonempty Raw :=
   RawPointed.property
 
-/-- A statement that the server refused, with its SQLSTATE code and its message. -/
+/-- A statement that the server refused. -/
 structure Refusal where
   /-- The five-character SQLSTATE code, such as `25006` for a write in a read-only transaction. -/
   state : String
   /-- The server's primary message. -/
   message : String
+  /-- The constraint the server named, or else the column, or the empty string. -/
+  detail : String
+  /-- Whether nothing sent before the same sync had succeeded. -/
+  first : Bool
   deriving Repr, BEq, DecidableEq
+
+/-- The error a handler sees for a refusal. -/
+def Refusal.toError (refusal : Refusal) : DbError :=
+  .ofState refusal.state refusal.detail refusal.message
 
 /-- Connects with `conninfo`. A read-only session refuses every statement that writes. The server
 cancels a statement that runs longer than `timeoutMs` milliseconds, unless that is zero. -/
@@ -56,11 +65,21 @@ says to prepare it from `sql` first, in the same batch. -/
 opaque Raw.send (raw : @& Raw) (sql name : @& String) (prepare : Bool) (params : @& Array String) :
     IO Unit
 
-/-- Waits for the next statement's answer, in the order the statements were sent. A refusal holds
-the SQLSTATE code, the message, and whether no step of the statement had succeeded, which means a
-prepare sent with it failed. It fails when the connection is lost or closed. -/
+/-- Sends several statements and returns without their results. The server runs them in one
+transaction, which commits after the last. When it refuses one, it rolls back the earlier ones and
+skips the later ones. `params` holds the parameters of each statement, and the batch can't be
+empty. -/
+@[extern "espal_pq_send_batch"]
+opaque Raw.sendBatch (raw : @& Raw) (sqls : @& Array String) (params : @& Array (Array String)) :
+    IO Unit
+
+/-- Waits for the answer to the next `send` or `sendBatch`, in the order they were sent. The
+answer holds the rows of each step: two for a statement sent with a prepare, and one for each
+statement of a batch. A refusal holds the SQLSTATE code, the message, the constraint or column
+the server named, and whether no step had succeeded before it. It fails when the connection is
+lost or closed. -/
 @[extern "espal_pq_next"]
-opaque Raw.next (raw : @& Raw) : IO (Except (String × String × Bool) Rows)
+opaque Raw.next (raw : @& Raw) : IO (Except (String × String × String × Bool) (Array Rows))
 
 /-- Closes the connection to new statements and wakes a task that waits in `next`. -/
 @[extern "espal_pq_close"]
