@@ -67,7 +67,7 @@ info: BudgetTests.rename.budget (x✝ : Public) (id : Nat) : Costs (ExceptT.run 
 /-! A run sends what the program asks for, in order, and gets the rows the world holds. -/
 
 #guard
-  ((find {} 7).eval { clock := 5, rows := [#[#[some "Ada"]], #[#[some "3"]]] }) ==
+  ((find {} 7).eval { clock := 5, answers := [.ok #[#[some "Ada"]], .ok #[#[some "3"]]] }) ==
     (("5 1 1" : Text), { clock := 5, sent := [select 7, ⟨"select count(*) from users", #[]⟩] })
 
 #guard ((find {} 7).eval { clock := 5 }).2.sent == [select 7]
@@ -162,7 +162,8 @@ info: BudgetTests.renameThenCount.budget (x✝ : Public) (id : Nat) : Costs (Exc
 
 #guard
   ((twice {} 7).eval
-        { clock := 1, rows := [#[#[some "a"]], #[], #[#[some "b"]], #[]] }).2.sent.length ==
+        { clock := 1,
+          answers := [.ok #[#[some "a"]], .ok #[], .ok #[#[some "b"]], .ok #[]] }).2.sent.length ==
     4
 
 /-! A pinned budget must still cover the helpers the handler calls. -/
@@ -410,7 +411,8 @@ api Users where
 #check unmarked.budget
 
 #guard
-  (Users.reply? .get ["users", "7"] (world := { clock := 1, rows := [#[#[some "Ada"]]] })).map
+  (Users.reply? .get ["users", "7"] (world :=
+          { clock := 1, answers := [.ok #[#[some "Ada"]]] })).map
       (fun reply => String.fromUTF8? reply.body) ==
     some (some "1 1 0")
 

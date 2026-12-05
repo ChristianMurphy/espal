@@ -30,8 +30,13 @@ Postgres cancels a statement that runs past the pool's time limit. The limit is 
 it doesn't cover a network that stops answering. libpq's keepalive settings in the connection
 string cover that.
 
-Each statement commits on its own. A `query` and a `statement` in one request use different
-sessions, which a transaction can't span, so transactions need another design.
+Each statement commits on its own. `atomically` sends its statements before one sync, and
+Postgres runs the statements up to a sync in one transaction. So they commit together, or a
+refusal rolls back the earlier ones and skips the later ones. Other handlers keep using the
+session meanwhile, since their statements end with a sync of their own.
+
+A handler can't read a row inside such a transaction and then choose its next statement. That
+needs a session of its own for the length of the transaction, which the pool doesn't lease yet.
 -/
 
 public section
@@ -77,18 +82,21 @@ def Pool.connection (pool : Pool) (slot : Slot) (readOnly : Bool) : IO Connectio
           return .error error
   IO.ofExcept found
 
-/-- Runs `s` on the next connection of `slots`. A refusal by the server is an error that holds its
-SQLSTATE code. -/
-def Pool.run (pool : Pool) (slots : Array Slot) (readOnly : Bool) (s : Statement) : Async Rows := do
+/-- The next connection of `slots`, in turn. -/
+def Pool.next (pool : Pool) (slots : Array Slot) (readOnly : Bool) : Async Connection := do
   let turn ← pool.turn.modifyGet fun n => (n, n + 1)
   let some slot := slots[turn % slots.size]?
     | throw (IO.userError "the pool has no connections")
-  let connection ← pool.connection slot readOnly
-  match ← connection.ask s with
-  | .ok rows =>
-    return rows
-  | .error refusal =>
-    throw (IO.userError s!"Postgres refused a statement ({refusal.state}): {refusal.message}")
+  pool.connection slot readOnly
+
+/-- Runs `s` on the next connection of `slots`. A refusal by the server comes back as a value. -/
+def Pool.run (pool : Pool) (slots : Array Slot) (readOnly : Bool) (s : Statement) : Async Answer :=
+  do
+  (← pool.next slots readOnly).ask s
+
+/-- Runs `ss` in one transaction on the next ordinary session. -/
+def Pool.runAll (pool : Pool) (ss : List Statement) : Async (Except DbError (List Rows)) := do
+  (← pool.next pool.writers false).askAll ss
 
 /-- Connects `size` read-only sessions and `size` ordinary ones. It fails when the server can't be
 reached, so a wrong connection string stops the program at startup. Postgres cancels a statement
@@ -103,10 +111,12 @@ def Pool.connect (conninfo : Secret String) (size : Nat := 4) (timeoutMs : UInt3
   return { conninfo, readers := ← fill true, writers := ← fill false, turn := ← IO.mkRef 0,
            timeoutMs, maxPrepared }
 
-/-- The `Database` that sends `query` to the read-only sessions and `statement` to the others. -/
+/-- The `Database` that sends `query` to the read-only sessions, and `statement` and `atomically`
+to the others. -/
 def Pool.database (pool : Pool) : Database :=
   { query := pool.run pool.readers true
-    statement := pool.run pool.writers false }
+    statement := pool.run pool.writers false
+    atomically := pool.runAll }
 
 /-- Closes every connection and waits for their tasks to end. A program calls it before it ends,
 since each connection has a task that would otherwise keep the process alive. -/

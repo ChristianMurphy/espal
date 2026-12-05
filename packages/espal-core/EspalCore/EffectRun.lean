@@ -27,17 +27,28 @@ namespace Espal
 
 open LeanLinq Std.Async
 
-/-- How the machine runs statements. -/
+/-- How the machine runs statements. Each field returns a refusal by the database as a value, and
+fails only when the database can't be reached. -/
 structure Database where
   /-- Runs a statement that only reads. A client may send it where the database refuses writes. -/
-  query : Statement → Async Rows
+  query : Statement → Async Answer
   /-- Runs a statement that may write. -/
-  statement : Statement → Async Rows
+  statement : Statement → Async Answer
+  /-- Runs statements that take effect together or not at all. -/
+  atomically : List Statement → Async (Except DbError (List Rows))
 
 /-- The database of a server that has none. Every statement fails. -/
 def Database.none : Database :=
   { query := fun _ => throw (IO.userError "no database is configured")
-    statement := fun _ => throw (IO.userError "no database is configured") }
+    statement := fun _ => throw (IO.userError "no database is configured")
+    atomically := fun _ => throw (IO.userError "no database is configured") }
+
+/-- The rows of `answer`. A refusal fails the request, for a handler that asked with `query` or
+`statement` and so handles none. -/
+def Answer.orFail (answer : Answer) : Async Rows :=
+  match answer with
+  | .ok rows => pure rows
+  | .error error => throw (IO.userError s!"the database refused a statement: {repr error}")
 
 /-- The answer of the machine to one operation, with `database` running statements. -/
 def Op.perform (database : Database) : {β : Type} → Op β → Async β
@@ -46,8 +57,13 @@ def Op.perform (database : Database) : {β : Type} → Op β → Async β
     return stamp.toMillisecondsSinceUnixEpoch.val.toNat
   | _, .random lo hi => IO.rand lo hi
   | _, .log line => IO.eprintln line
-  | _, .query s => database.query s
-  | _, .statement s => database.statement s
+  | _, .query s => do
+    (← database.query s).orFail
+  | _, .statement s => do
+    (← database.statement s).orFail
+  | _, .query? s => database.query s
+  | _, .statement? s => database.statement s
+  | _, .atomically ss => database.atomically ss
 
 /-- Runs `x` against the machine, with `database` running its statements. -/
 def Eff.run {α : Type} (x : Eff α) (database : Database := .none) : Async α :=

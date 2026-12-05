@@ -33,15 +33,15 @@ namespace Espal.Postgres
 
 open Std.Async
 
-/-- What a waiting handler gets: rows, or the server's refusal. -/
-abbrev Answer :=
-  Except Refusal Rows
+/-- What a waiting handler gets: the rows of each step it sent, or the server's refusal. -/
+abbrev Reply :=
+  Except Refusal (Array Rows)
 
 /-- A statement sent and not yet answered. -/
 structure Pending where
   /-- Where the answer goes. -/
-  promise : IO.Promise (Except IO.Error Answer)
-  /-- The statement's SQL text. -/
+  promise : IO.Promise (Except IO.Error Reply)
+  /-- The statement's SQL text, or the empty string for a batch. -/
   sql : String
   /-- The prepared statement it ran by, or the empty string. -/
   name : String
@@ -101,7 +101,7 @@ def Connection.read (connection : Connection) : BaseIO Unit := do
             | some (pending, rest) =>
               let names :=
                 match answer with
-                | .error (state, _, first) =>
+                | .error (state, _, _, first) =>
                   -- A later use may have prepared the text again, and that name stays.
                   if
                       stale pending.prepares first state &&
@@ -116,7 +116,10 @@ def Connection.read (connection : Connection) : BaseIO Unit := do
             | none =>
               return none
       if let some pending := next then
-        pending.promise.resolve (.ok (answer.mapError fun (state, message, _) => ⟨state, message⟩))
+        pending.promise.resolve
+            (.ok
+              (answer.mapError fun (state, message, detail, first) =>
+                ⟨state, message, detail, first⟩))
     | .error error =>
       connection.fail error
       break
@@ -138,10 +141,10 @@ def Connection.connect (conninfo : String) (readOnly : Bool) (timeoutMs : UInt32
 def Connection.usable (connection : Connection) : BaseIO Bool :=
   return !(← connection.broken.get)
 
-/-- Sends `s` and waits for its answer without holding a thread. The first use of a SQL text
-prepares it, and later uses run the prepared statement, so the server parses and plans the text
-once for the session. -/
-def Connection.ask (connection : Connection) (s : Statement) : Async Answer := do
+/-- Sends `s` and waits for the rows of each step without holding a thread. The first use of a SQL
+text prepares it, and later uses run the prepared statement, so the server parses and plans the
+text once for the session. -/
+def Connection.askRaw (connection : Connection) (s : Statement) : Async Reply := do
   let promise ← IO.Promise.new
   let sent ←
     connection.wire.atomically do
@@ -162,6 +165,29 @@ def Connection.ask (connection : Connection) (s : Statement) : Async Answer := d
   if let .error error := sent then
     connection.fail error
   Async.ofPromise (pure promise)
+
+/-- Sends `s` and waits for its answer. A refusal comes back as the error a handler sees. -/
+def Connection.ask (connection : Connection) (s : Statement) : Async Answer := do
+  let reply ← connection.askRaw s
+  -- A statement sent with a prepare has the prepare's empty result first.
+  return (reply.map fun steps => steps.back?.getD #[]).mapError Refusal.toError
+
+/-- Sends `ss` before one sync and waits for the answer. The server runs them in one transaction,
+so a refusal leaves none of them in effect. A batch's texts aren't prepared. An empty batch sends
+nothing. -/
+def Connection.askAll (connection : Connection) (ss : List Statement) :
+    Async (Except DbError (List Rows)) := do
+  if ss.isEmpty then
+    return .ok []
+  let promise ← IO.Promise.new
+  let sent ←
+    connection.wire.atomically do
+        modify fun wire => { wire with waiting := wire.waiting.enqueue ⟨promise, "", "", false⟩ }
+        (connection.raw.sendBatch (ss.map (·.sql)).toArray (ss.map (·.params)).toArray).toBaseIO
+  if let .error error := sent then
+    connection.fail error
+  let reply ← Async.ofPromise (pure promise)
+  return (reply.map Array.toList).mapError Refusal.toError
 
 /-- Closes the connection and waits for its reading task to end. Statements that still wait
 fail. A program that ended while that task ran would free the connection under it. -/

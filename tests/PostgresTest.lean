@@ -14,6 +14,14 @@ superuser or a member of `pg_signal_backend` is.
 
 open Espal Espal.Postgres Std.Async Routing
 
+/-- The rows of a read, which fails when Postgres refuses it. -/
+def Espal.Database.read (database : Database) (s : Statement) : Async Rows := do
+  (← database.query s).orFail
+
+/-- The rows of a write, which fails when Postgres refuses it. -/
+def Espal.Database.write (database : Database) (s : Statement) : Async Rows := do
+  (← database.statement s).orFail
+
 /-- Fails the run with `message` unless `ok`. -/
 def check (message : String) (ok : Bool) : IO Unit :=
   unless ok do
@@ -74,8 +82,8 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
 /-- Every check, against the pool's database. -/
 def checks (pool : Pool) : IO Unit := do
   let database := pool.database
-  let run (s : Statement) : IO Rows := Async.block (database.statement s)
-  let read (s : Statement) : IO Rows := Async.block (database.query s)
+  let run (s : Statement) : IO Rows := Async.block (database.write s)
+  let read (s : Statement) : IO Rows := Async.block (database.read s)
   -- A wrong connection string fails at startup, and the error holds no password.
   match
     ←
@@ -102,10 +110,10 @@ def checks (pool : Pool) : IO Unit := do
   let rows ← read ⟨"select name from espal_test_items where id = $1", #["999"]⟩
   check s!"no rows, got {repr rows}" (rows == #[])
   -- The read-only sessions refuse a write, whatever the handler called it.
-  let refused ← failure? (database.query ⟨"delete from espal_test_items", #[]⟩)
+  let refused ← failure? (database.read ⟨"delete from espal_test_items", #[]⟩)
   check s!"a query that deletes should be refused with 25006, got {repr refused}"
       ((refused.map (mentions · "25006")).getD false)
-  let refused ← failure? (database.query ⟨"insert into espal_test_items (name) values ('x')", #[]⟩)
+  let refused ← failure? (database.read ⟨"insert into espal_test_items (name) values ('x')", #[]⟩)
   check s!"a query that inserts should be refused with 25006, got {repr refused}"
       ((refused.map (mentions · "25006")).getD false)
   -- A `select` that calls a function which writes is refused too.
@@ -113,7 +121,7 @@ def checks (pool : Pool) : IO Unit := do
       run
         ⟨"create or replace function espal_test_add() returns int language sql as $$ insert into espal_test_items (name) values ('sneaked') returning id $$",
           #[]⟩
-  let refused ← failure? (database.query ⟨"select espal_test_add()", #[]⟩)
+  let refused ← failure? (database.read ⟨"select espal_test_add()", #[]⟩)
   check s!"a query that calls a writing function should be refused with 25006, got {repr refused}"
       ((refused.map (mentions · "25006")).getD false)
   discard <| run ⟨"drop function espal_test_add()", #[]⟩
@@ -121,13 +129,13 @@ def checks (pool : Pool) : IO Unit := do
   check s!"the refused writes should change nothing, got {repr rows}" (rows == #[#[some "7"]])
   -- A refused statement fails alone, and its connection keeps working.
   for _ in [0:4] do
-    let refused ← failure? (database.statement ⟨"select from where", #[]⟩)
+    let refused ← failure? (database.write ⟨"select from where", #[]⟩)
     check s!"a syntax error should be refused with 42601, got {repr refused}"
         ((refused.map (mentions · "42601")).getD false)
     let rows ← run ⟨"select 1", #[]⟩
     check s!"the connection should still answer, got {repr rows}" (rows == #[#[some "1"]])
   -- One statement per call: a second statement in the text is refused, and nothing runs.
-  let refused ← failure? (database.statement ⟨"select 1; delete from espal_test_items", #[]⟩)
+  let refused ← failure? (database.write ⟨"select 1; delete from espal_test_items", #[]⟩)
   check s!"two statements in one text should be refused, got {repr refused}" refused.isSome
   let rows ← read ⟨"select count(*) from espal_test_items", #[]⟩
   check s!"the refused text should change nothing, got {repr rows}" (rows == #[#[some "7"]])
@@ -136,8 +144,8 @@ def checks (pool : Pool) : IO Unit := do
     (List.range 400).mapM fun i =>
         IO.asTask
           (Async.block
-            (if i % 2 == 0 then database.query ⟨"select $1::int, pg_sleep(0.001)", #[toString i]⟩
-            else database.statement ⟨"select $1::int", #[toString i]⟩))
+            (if i % 2 == 0 then database.read ⟨"select $1::int, pg_sleep(0.001)", #[toString i]⟩
+            else database.write ⟨"select $1::int", #[toString i]⟩))
   for (task, i) in tasks.zip (List.range 400) do
     match ← IO.wait task with
     | .ok rows =>
@@ -157,15 +165,15 @@ def checks (pool : Pool) : IO Unit := do
     check s!"read {i} after the sessions ended, got {repr rows}" (rows == #[#[some (toString i)]])
     let rows ← run ⟨"select $1::int", #[toString i]⟩
     check s!"write {i} after the sessions ended, got {repr rows}" (rows == #[#[some (toString i)]])
-  let refused ← failure? (database.query ⟨"delete from espal_test_items", #[]⟩)
+  let refused ← failure? (database.read ⟨"delete from espal_test_items", #[]⟩)
   check s!"a replaced read-only session should still refuse a write, got {repr refused}"
       ((refused.map (mentions · "25006")).getD false)
   -- A statement in flight when its session ends fails, and the pool doesn't send it again.
-  let slow ← IO.asTask (Async.block (database.statement ⟨"select pg_sleep(5)", #[]⟩))
+  let slow ← IO.asTask (Async.block (database.write ⟨"select pg_sleep(5)", #[]⟩))
   IO.sleep 300
   discard <|
       (Async.block
-          (database.statement
+          (database.write
             ⟨"select pg_terminate_backend(pid) from pg_stat_activity where usename = current_user and pid <> pg_backend_pid()",
               #[]⟩)).toBaseIO
   match ← IO.wait slow with
@@ -180,12 +188,12 @@ def checks (pool : Pool) : IO Unit := do
   -- usable. The default limit lets a short statement through.
   let quick ← Pool.connect pool.conninfo (size := 1) (timeoutMs := 200)
   let started ← IO.monoMsNow
-  let cancelled ← failure? (quick.database.query ⟨"select pg_sleep(10)", #[]⟩)
+  let cancelled ← failure? (quick.database.read ⟨"select pg_sleep(10)", #[]⟩)
   let waited := (← IO.monoMsNow) - started
-  let after ← (Async.block (quick.database.query ⟨"select 1", #[]⟩)).toBaseIO
+  let after ← (Async.block (quick.database.read ⟨"select 1", #[]⟩)).toBaseIO
   quick.close
-  check s!"a statement past its limit should be cancelled with 57014, got {repr cancelled}"
-      ((cancelled.map (mentions · "57014")).getD false)
+  check s!"a statement past its limit should be cancelled as a timeout, got {repr cancelled}"
+      ((cancelled.map (mentions · "DbError.timeout")).getD false)
   check s!"the cancel should arrive near 200 ms, and took {waited} ms" (waited < 3000)
   match after with
   | .ok rows =>
@@ -203,30 +211,29 @@ def checks (pool : Pool) : IO Unit := do
           for _ in [0:5] do
             for text in ["select 1", "select 2", "select $1::int + 1"] do
               let params := if text == "select $1::int + 1" then #["1"] else #[]
-              let rows ← Async.block (single.database.query ⟨text, params⟩)
+              let rows ← Async.block (single.database.read ⟨text, params⟩)
               check s!"{text} should answer one row, got {repr rows}" (rows.size == 1)
           Async.block
-              (single.database.query
+              (single.database.read
                 ⟨"select count(*) from pg_prepared_statements where name like 'espal%'", #[]⟩) :
           IO Rows).toBaseIO
   -- A table that changes under a prepared statement costs one refused use, and no more.
   let changed ←
     (do
           discard <|
-              Async.block (single.database.statement ⟨"drop table if exists espal_test_plan", #[]⟩)
+              Async.block (single.database.write ⟨"drop table if exists espal_test_plan", #[]⟩)
           discard <|
-              Async.block (single.database.statement ⟨"create table espal_test_plan (a int)", #[]⟩)
+              Async.block (single.database.write ⟨"create table espal_test_plan (a int)", #[]⟩)
+          discard <|
+              Async.block (single.database.write ⟨"insert into espal_test_plan values (1)", #[]⟩)
+          let before ← Async.block (single.database.read ⟨"select * from espal_test_plan", #[]⟩)
           discard <|
               Async.block
-                (single.database.statement ⟨"insert into espal_test_plan values (1)", #[]⟩)
-          let before ← Async.block (single.database.query ⟨"select * from espal_test_plan", #[]⟩)
-          discard <|
-              Async.block
-                (single.database.statement
+                (single.database.write
                   ⟨"alter table espal_test_plan add column b int default 2", #[]⟩)
-          let refused ← failure? (single.database.query ⟨"select * from espal_test_plan", #[]⟩)
-          let after ← Async.block (single.database.query ⟨"select * from espal_test_plan", #[]⟩)
-          discard <| Async.block (single.database.statement ⟨"drop table espal_test_plan", #[]⟩)
+          let refused ← failure? (single.database.read ⟨"select * from espal_test_plan", #[]⟩)
+          let after ← Async.block (single.database.read ⟨"select * from espal_test_plan", #[]⟩)
+          discard <| Async.block (single.database.write ⟨"drop table espal_test_plan", #[]⟩)
           return (before, refused, after) : IO (Rows × Option String × Rows)).toBaseIO
   single.close
   match prepared with
@@ -250,11 +257,11 @@ def checks (pool : Pool) : IO Unit := do
     (do
           for round in [0:2] do
             for i in [0:5] do
-              let rows ← Async.block (small.database.query ⟨s!"select {i} + {round}", #[]⟩)
+              let rows ← Async.block (small.database.read ⟨s!"select {i} + {round}", #[]⟩)
               check s!"select {i} + {round} should answer, got {repr rows}"
                   (rows == #[#[some (toString (i + round))]])
           Async.block
-              (small.database.query
+              (small.database.read
                 ⟨"select count(*) from pg_prepared_statements where name like 'espal%'", #[]⟩) :
           IO Rows).toBaseIO
   small.close
@@ -276,6 +283,97 @@ def checks (pool : Pool) : IO Unit := do
   let listed ← request database .get ["items"]
   check s!"the rows should survive GET /sneaky, got {repr listed}"
       (listed == some (200, ", ".intercalate (tricky ++ ["null", "served"])))
+  -- A refusal arrives as a value that names the constraint or the column.
+  discard <| run ⟨"drop table if exists espal_test_orders", #[]⟩
+  discard <| run ⟨"drop table if exists espal_test_keys", #[]⟩
+  discard <|
+      run
+        ⟨"create table espal_test_keys (key text constraint espal_test_keys_once primary key, \
+          uses int not null constraint espal_test_keys_some check (uses > 0))",
+          #[]⟩
+  discard <|
+      run
+        ⟨"create table espal_test_orders (key text constraint espal_test_orders_key references \
+          espal_test_keys)",
+          #[]⟩
+  let insertKey (key uses : String) : Statement :=
+    ⟨"insert into espal_test_keys values ($1, $2)", #[key, uses]⟩
+  let insertOrder (key : String) : Statement :=
+    ⟨"insert into espal_test_orders values ($1)", #[key]⟩
+  let ask (s : Statement) : IO Answer := Async.block (database.statement s)
+  let first ← ask (insertKey "a" "1")
+  check s!"a new key should be accepted, got {repr first}" (first == .ok #[])
+  let again ← ask (insertKey "a" "1")
+  check s!"a repeated key should name its constraint, got {repr again}"
+      (again == .error (.unique "espal_test_keys_once"))
+  let orphan ← ask (insertOrder "missing")
+  check s!"an order without a key should name the foreign key, got {repr orphan}"
+      (orphan == .error (.foreignKey "espal_test_orders_key"))
+  let zero ← ask (insertKey "b" "0")
+  check s!"a failed check should name its constraint, got {repr zero}"
+      (zero == .error (.check "espal_test_keys_some"))
+  let null ← ask ⟨"insert into espal_test_keys values ('c', null)", #[]⟩
+  check s!"a null should name its column, got {repr null}" (null == .error (.notNull "uses"))
+  let readOnly ← Async.block (database.query (insertKey "d" "1"))
+  check s!"a write on a read-only session should hold 25006, got {repr readOnly}"
+      (match readOnly with
+      | .error (.other "25006" _) => true
+      | _ => false)
+  -- A batch takes effect whole. Its statements commit together and return their rows in order.
+  let batch (ss : List Statement) : IO (Except DbError (List Rows)) :=
+    Async.block (database.atomically ss)
+  let both ←
+    batch
+        [insertKey "k1" "1", insertOrder "k1",
+          ⟨"select key from espal_test_orders order by key", #[]⟩]
+  check s!"a batch should return the rows of each statement, got {repr both}"
+      (both == .ok [#[], #[], #[#[some "k1"]]])
+  -- A refusal rolls back the statements before it and skips the ones after it.
+  let refused ← batch [insertKey "k2" "1", insertKey "k1" "1", insertKey "k3" "1"]
+  check s!"a batch with a repeated key should be refused whole, got {repr refused}"
+      (refused == .error (.unique "espal_test_keys_once"))
+  let keys ← read ⟨"select key from espal_test_keys order by key", #[]⟩
+  check s!"a refused batch should leave no row, got {repr keys}"
+      (keys == #[#[some "a"], #[some "k1"]])
+  -- A refusal at the commit rolls the batch back too, as a deferred constraint gives.
+  discard <|
+      run
+        ⟨"alter table espal_test_orders alter constraint espal_test_orders_key deferrable \
+          initially deferred",
+          #[]⟩
+  let late ← batch [insertKey "k4" "1", insertOrder "nobody"]
+  check s!"a refusal at the commit should refuse the batch, got {repr late}"
+      (late == .error (.foreignKey "espal_test_orders_key"))
+  let keys ← read ⟨"select key from espal_test_keys order by key", #[]⟩
+  check s!"a batch refused at its commit should leave no row, got {repr keys}"
+      (keys == #[#[some "a"], #[some "k1"]])
+  -- Batches from many handlers share a session with single statements, and each gets its own.
+  let mixed ←
+    (List.range 40).mapM fun i =>
+        IO.asTask
+          (do
+            if i % 2 == 0 then
+              let answer ←
+                batch
+                    [⟨"select $1::int", #[toString i]⟩,
+                      if i % 4 == 0 then ⟨"select 1 / 0", #[]⟩
+                      else ⟨"select $1::int + 1", #[toString i]⟩]
+              return (answer.toOption.map fun rows => rows.map fun r => (r[0]?).bind (·[0]?))
+            else
+              let rows ← run ⟨"select $1::int", #[toString i]⟩
+              return some [(rows[0]?).bind (·[0]?)])
+  for (i, task) in (List.range 40).zip mixed do
+    let got ← IO.ofExcept (← IO.wait task)
+    let want :=
+      if i % 4 == 0 then none
+      else
+        if i % 2 == 0 then some [some (some (toString i)), some (some (toString (i + 1)))]
+        else some [some (some (toString i))]
+    check s!"request {i} should get its own answer, got {repr got}" (got == want)
+  let empty ← batch []
+  check s!"an empty batch should give no rows, got {repr empty}" (empty == .ok [])
+  discard <| run ⟨"drop table espal_test_orders", #[]⟩
+  discard <| run ⟨"drop table espal_test_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_items", #[]⟩
 
 public def main : IO UInt32 := do

@@ -104,6 +104,16 @@ theorem costs_query (s : Statement) : Costs (query s) 1 :=
 theorem costs_statement (s : Statement) : Costs (statement s) 1 :=
   ⟨Nat.le_refl 1, fun _ => trivial⟩
 
+theorem costs_query? (s : Statement) : Costs (query? s) 1 :=
+  ⟨Nat.le_refl 1, fun _ => trivial⟩
+
+theorem costs_statement? (s : Statement) : Costs (statement? s) 1 :=
+  ⟨Nat.le_refl 1, fun _ => trivial⟩
+
+/-- A batch costs one for each of its statements. -/
+theorem costs_atomically (ss : List Statement) : Costs (atomically ss) ss.length :=
+  ⟨Nat.le_refl ss.length, fun _ => trivial⟩
+
 /-- A sequence costs at most its first part plus the most its rest can cost. -/
 theorem costs_bind {α β : Type} (x : Eff α) (k : α → Eff β) {m j : Nat} (hx : Costs x m)
     (hk : ∀ a, Costs (k a) j) : Costs (x >>= k) (m + j) :=

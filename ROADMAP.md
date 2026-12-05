@@ -127,6 +127,7 @@ Each property names the evidence behind it, using the kinds above.
 | [The database matches the declared schema](#the-database-matches-the-declared-schema) | Checked at startup |
 | [Statement budget](#statement-budget) | Proved, Typed per endpoint |
 | [GET requests only read](#get-requests-only-read) | Proved for the operation, Enforced by Postgres for the SQL text |
+| [Writes take effect together](#writes-take-effect-together) | Proved for the test world, Tested against Postgres |
 | [Row bounds and query cost](#row-bounds-and-query-cost) | Typed, then Tested |
 | [Time and space cost of pure code](#time-and-space-cost-of-pure-code) | Research track |
 | [Stateless handlers](#stateless-handlers) | Typed, Proved over the interpreter, Linted |
@@ -236,11 +237,26 @@ The budget has these gaps:
 
 ### GET requests only read
 
-A handler reads with `query` and writes with `statement`. `ReadOnly x` says that the program `x` never asks for `statement`, and `ReadOnly.written_eq` shows that a run of such a program records no statement that may write. The `api` command proves `ReadOnly` for the handler of every `GET` row, and refuses one that calls `statement`.
+A handler reads with `query` and writes with `statement`. `ReadOnly x` says that the program `x` never asks for `statement`, and `ReadOnly.written_eq` shows that a run of such a program records no statement that may write. The `api` command proves `ReadOnly` for the handler of every `GET` row, and refuses one that calls `statement`, `statement?` or `atomically`.
 
 The proof covers which operation a handler asks for. A `query` whose SQL text writes still passes it, since the text is a string. Postgres closes that gap at run time. `espal-postgres` sends every `query` on a session with `default_transaction_read_only` on, and Postgres refuses a write there with SQLSTATE `25006`. A function that writes gets the same refusal when a `query` calls it. Later the query layer builds each statement, so its kind comes from the builder.
 
-A `query` and a `statement` use different sessions, and each statement commits on its own. A transaction stays on one session, so transactions need another design.
+A `query` and a `statement` use different sessions, and each statement commits on its own. `ReadOnly.committed_eq` shows that a run of a read-only program leaves every write that took effect as it was.
+
+### Writes take effect together
+
+`atomically` takes a list of statements that take effect together or not at all. `atomically_ok` shows that an accepted batch returns the rows of each statement and that all of them take effect. `atomically_error` shows that a batch with a refused statement leaves the database as it was. `costs_atomically` counts every statement of a batch against the [statement budget](#statement-budget), and a `GET` row refuses a handler that calls it.
+
+Both theorems describe the `World` that tests and proofs run against. On Postgres, `espal-postgres` sends a batch's statements before one sync. Postgres runs the statements up to a sync in one transaction, so a refusal rolls back the earlier ones and skips the later ones. `lake exe postgres-test` checks that against a real server, with a refusal in the middle of a batch and one at its commit.
+
+`query?` and `statement?` return a refusal as a `DbError` value, where `query` and `statement` fail the request. The value names a unique, foreign key, not-null or check violation with its constraint or column. It also names a serialization failure, a deadlock and a timeout, and keeps any other SQLSTATE code.
+
+The guarantee has these gaps:
+
+- The statements of a batch are all sent before the first answer, so none can use another's rows. A handler that reads a row and then chooses its next statement needs a session of its own for the transaction, which the pool doesn't lease yet.
+- A batch's SQL texts aren't prepared, so Postgres parses each one on every use.
+- `@[budget]` counts a batch whose list is written out. A batch built at run time needs a stated number.
+- A `DbError` for an unnamed SQLSTATE holds the database's message, which can quote a row's values. A handler keeps it out of its response.
 
 ### Row bounds and query cost
 
@@ -473,7 +489,7 @@ We finished this milestone. It picked the HTTP layer, the Postgres client and th
 - The query core from [lean-linq](docs/design/lean-linq.md), with table variables that the interpreter supplies. Models declared with an attribute, the builder, and query syntax in `do` notation sit on top.
 - Statement budgets with upper bounds and `do` notation (done, as `@[budget]`). The proofs for [injection](#no-sql-injection), [tenant isolation](#tenant-isolation), [statement budgets](#statement-budget) and [row bounds](#row-bounds-and-query-cost) carry over, with batch lookups through `= ANY($1)`.
 - Collections and safe writes from the defaults.
-- The libpq client behind Espal's own client interface, with pipelining, transactions, prepared statements, and single-row mode for streamed results. Pipelining exists, in `espal-postgres`, with a time limit per statement. Each session prepares a SQL text on its first use, and the [results](bench/results/postgres/2026-11-23-cloud-4vcpu/README.md) show what that gains. Its pool waits for a reconnecting connection, where the spike's pool failed requests at once.
+- The libpq client behind Espal's own client interface, with pipelining, transactions, prepared statements, and single-row mode for streamed results. Pipelining exists, in `espal-postgres`, with a time limit per statement. A list of statements [takes effect together](#writes-take-effect-together), and a transaction that reads between its statements is still to come. Each session prepares a SQL text on its first use, and the [results](bench/results/postgres/2026-11-23-cloud-4vcpu/README.md) show what that gains. Its pool waits for a reconnecting connection, where the spike's pool failed requests at once.
 - A figure for the database failover target in the [performance targets](#performance-targets), once the pool waits for a reconnecting connection.
 - Migrations, seed data and fixtures generated from the models, and the [schema check at startup](#the-database-matches-the-declared-schema).
 - [Row-level security](#tenant-isolation) policies for each tenanted table.

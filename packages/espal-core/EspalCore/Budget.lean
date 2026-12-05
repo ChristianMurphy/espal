@@ -223,6 +223,20 @@ meta def lengthBound? (xs : Expr) : (fuel : Nat) → MetaM (Option (Nat × Expr)
     | _ =>
       return none
 
+/-- The length of a list whose items are written out, such as `[a, b]`. `fuel` bounds how many
+items it reads. -/
+meta def writtenLength? (xs : Expr) : (fuel : Nat) → MetaM (Option Nat)
+  | 0 => return none
+  | fuel + 1 => do
+    let xs ← whnfR xs
+    match xs.getAppFn.constName?, xs.getAppArgs with
+    | some ``List.nil, _ =>
+      return some 0
+    | some ``List.cons, #[_, _, tail] =>
+      return (← writtenLength? tail fuel).map (· + 1)
+    | _, _ =>
+      return none
+
 /-- Stops the walk at a loop whose list has no bound. -/
 meta def unbounded {α : Type} (xs : Expr) : MetaM α :=
   throwError m!"the loop over{indentExpr xs}\nhas no bound on its length. Take at most `n` \
@@ -328,6 +342,22 @@ meta def walk (claim : Claim) (self? : Option Name) (program : Expr) :
         if claim == .reads then
           throwError m!"it sends{indentExpr program}\nwhich may write"
         return ← known (← mkAppM ``Espal.costs_statement args) 1
+      if name == ``Espal.query? && args.size == 1 then
+        return ←
+            known (← mkAppM (claim.lemma .eff "query?") args) (if claim == .costs then 1 else 0)
+      if name == ``Espal.statement? && args.size == 1 then
+        if claim == .reads then
+          throwError m!"it sends{indentExpr program}\nwhich may write"
+        return ← known (← mkAppM ``Espal.costs_statement? args) 1
+      if name == ``Espal.atomically && args.size == 1 then
+        if claim == .reads then
+          throwError m!"it sends{indentExpr program}\nwhich may write"
+        let some ss := args[0]?
+          | lost program
+        let some n ← writtenLength? ss 64 |
+          throwError m!"the batch{indentExpr ss}\nhas no length the walk can read. Write its \
+              statements out as a list, or state the handler's number with `@[budget n]`."
+        return ← known (← mkAppM ``Espal.costs_atomically args) n
       if layer == .failing && throwNames.contains name then
         let some e := args.back?
           | lost program

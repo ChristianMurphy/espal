@@ -31,7 +31,7 @@ def touch (id : Nat) : Statement :=
 
 #guard
   ((statement (touch 1)).eval { clock := 0 }).2 ==
-    { clock := 0, sent := [touch 1], written := [touch 1] }
+    { clock := 0, sent := [touch 1], written := [touch 1], committed := [touch 1] }
 
 /-! A handler that reads through sequences, branches, loops, helpers and failures passes. -/
 

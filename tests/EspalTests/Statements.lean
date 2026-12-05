@@ -385,6 +385,51 @@ info: Espal.ReadOnly.written_eq {α : Type} {x : Espal.Eff α} (h : Espal.ReadOn
 #print axioms Espal.ReadOnly.written_eq
 
 /--
+info: Espal.ReadOnly.committed_eq {α : Type} {x : Espal.Eff α} (h : Espal.ReadOnly x) (world : Espal.World) :
+  (x.eval world).snd.committed = world.committed
+-/
+#guard_msgs in
+#check Espal.ReadOnly.committed_eq
+
+/-- info: 'Espal.ReadOnly.committed_eq' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.ReadOnly.committed_eq
+
+/--
+info: Espal.costs_atomically (ss : List Espal.Statement) : Espal.Costs (Espal.atomically ss) ss.length
+-/
+#guard_msgs in
+#check Espal.costs_atomically
+
+/-- info: 'Espal.costs_atomically' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.costs_atomically
+
+/--
+info: Espal.atomically_ok (ss : List Espal.Statement) (world : Espal.World) (rows : List Espal.Rows)
+  (h : ((Espal.atomically ss).eval world).fst = Except.ok rows) :
+  rows.length = ss.length ∧ ((Espal.atomically ss).eval world).snd.committed = world.committed ++ ss
+-/
+#guard_msgs in
+#check Espal.atomically_ok
+
+/-- info: 'Espal.atomically_ok' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.atomically_ok
+
+/--
+info: Espal.atomically_error (ss : List Espal.Statement) (world : Espal.World) (e : Espal.DbError)
+  (h : ((Espal.atomically ss).eval world).fst = Except.error e) :
+  ((Espal.atomically ss).eval world).snd.committed = world.committed
+-/
+#guard_msgs in
+#check Espal.atomically_error
+
+/-- info: 'Espal.atomically_error' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.atomically_error
+
+/--
 info: Espal.Link.toString_local (link : Espal.Link) :
   link.toString.toList.head? = some '/' ∧ link.toString.toList[1]? ≠ some '/' ∧ link.toString.toList[1]? ≠ some '\\'
 -/
