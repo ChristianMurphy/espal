@@ -358,6 +358,15 @@ meta def walk (claim : Claim) (self? : Option Name) (program : Expr) :
           throwError m!"the batch{indentExpr ss}\nhas no length the walk can read. Write its \
               statements out as a list, or state the handler's number with `@[budget n]`."
         return ← known (← mkAppM ``Espal.costs_atomically args) n
+      if name == ``Espal.once && args.size == 2 then
+        if claim == .reads then
+          throwError m!"it sends{indentExpr program}\nwhich may write"
+        let some ss := args[1]?
+          | lost program
+        let some n ← writtenLength? ss 64 |
+          throwError m!"the batch{indentExpr ss}\nhas no length the walk can read. Write its \
+              statements out as a list, or state the handler's number with `@[budget n]`."
+        return ← known (← mkAppM ``Espal.costs_once args) (n + 1)
       if layer == .failing && throwNames.contains name then
         let some e := args.back?
           | lost program

@@ -21,6 +21,7 @@ import EspalTests.JsonProblem
 import EspalTests.JsonWire
 import EspalTests.LinkUrl
 import EspalTests.Lint
+import EspalTests.Once
 import EspalTests.ReadOnly
 import EspalTests.Redirect
 import EspalTests.Route

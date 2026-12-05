@@ -372,6 +372,55 @@ def checks (pool : Pool) : IO Unit := do
     check s!"request {i} should get its own answer, got {repr got}" (got == want)
   let empty ← batch []
   check s!"an empty batch should give no rows, got {repr empty}" (empty == .ok [])
+  -- A write under a key takes effect once, whoever retries and however the retries race.
+  discard <| run ⟨"drop table if exists espal_idempotency_keys", #[]⟩
+  discard <| run IdempotencyKey.table
+  discard <| run IdempotencyKey.table
+  let under (key : IdempotencyKey) (ss : List Statement) : IO (Except DbError Once) :=
+    Async.block ((once key ss).run database)
+  let some paid := IdempotencyKey.ofString? "orders.pay" "attempt-1"
+    | throw (IO.userError "a short key should be accepted")
+  let some refund := IdempotencyKey.ofString? "orders.refund" "attempt-1"
+    | throw (IO.userError "a short key should be accepted")
+  let pay : List Statement := [insertKey "paid" "1", ⟨"select 41 + 1", #[]⟩]
+  let first ← under paid pay
+  check s!"a new key should write and return its rows, got {repr first}"
+      (first == .ok (.fresh [#[], #[#[some "42"]]]))
+  let retry ← under paid pay
+  check s!"a used key should be a repeat, got {repr retry}" (retry == .ok .repeated)
+  let other ← under refund [⟨"select 1", #[]⟩]
+  check s!"the same key in another scope should be new, got {repr other}"
+      (other == .ok (.fresh [#[#[some "1"]]]))
+  -- A unique refusal from the write itself is a refusal, and its key stays free.
+  let some clash := IdempotencyKey.ofString? "orders.pay" "attempt-2"
+    | throw (IO.userError "a short key should be accepted")
+  let refused ← under clash [insertKey "paid" "1"]
+  check s!"a clash in the write should name the write's constraint, got {repr refused}"
+      (refused == .error (.unique "espal_test_keys_once"))
+  let again ← under clash [insertKey "paid-2" "1"]
+  check s!"a key whose write was refused should be free, got {repr again}"
+      (again == .ok (.fresh [#[]]))
+  -- Twenty requests race on one key. One writes, and the others see a repeat.
+  let some raced := IdempotencyKey.ofString? "orders.pay" "attempt-3"
+    | throw (IO.userError "a short key should be accepted")
+  let racers ←
+    (List.range 20).mapM fun _ =>
+        IO.asTask (under raced [⟨"select pg_sleep(0.05)", #[]⟩, insertKey "raced" "1"])
+  let mut fresh := 0
+  let mut repeated := 0
+  for task in racers do
+    match ← IO.ofExcept (← IO.wait task) with
+    | .ok (.fresh _) =>
+      fresh := fresh + 1
+    | .ok .repeated =>
+      repeated := repeated + 1
+    | .error error =>
+      throw (IO.userError s!"a racing request was refused: {repr error}")
+  check s!"one racer should write and nineteen repeat, got {fresh} and {repeated}"
+      (fresh == 1 && repeated == 19)
+  let rows ← read ⟨"select count(*) from espal_test_keys where key = 'raced'", #[]⟩
+  check s!"the raced write should be in effect once, got {repr rows}" (rows == #[#[some "1"]])
+  discard <| run ⟨"drop table espal_idempotency_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_orders", #[]⟩
   discard <| run ⟨"drop table espal_test_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_items", #[]⟩

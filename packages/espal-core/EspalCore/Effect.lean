@@ -129,6 +129,59 @@ instance {α : Type} [DecidableEq α] : DecidableEq (Except DbError α)
 instance {α : Type} [DecidableEq α] : BEq (Except DbError α) :=
   ⟨fun a b => decide (a = b)⟩
 
+/-- A key that marks one attempt at a write, so a retry of the same attempt writes nothing more. -/
+structure IdempotencyKey where
+  /-- Names the operation, such as `orders.place`, so one key can't clash across two of them. -/
+  scope : String
+  /-- The client's key. -/
+  key : String
+  /-- The key isn't empty and takes at most 255 bytes. -/
+  fits : 0 < key.utf8ByteSize ∧ key.utf8ByteSize ≤ 255
+  deriving Repr
+
+instance : DecidableEq IdempotencyKey := fun a b =>
+  if h : a.scope = b.scope ∧ a.key = b.key then
+    isTrue
+      (match a, b, h with
+      | ⟨_, _, _⟩, ⟨_, _, _⟩, ⟨rfl, rfl⟩ => rfl)
+  else isFalse fun e => h (e ▸ ⟨rfl, rfl⟩)
+
+/-- The key for `text` under `scope`, or `none` when `text` is empty or longer than 255 bytes. -/
+def IdempotencyKey.ofString? (scope text : String) : Option IdempotencyKey :=
+  if fits : 0 < text.utf8ByteSize ∧ text.utf8ByteSize ≤ 255 then some ⟨scope, text, fits⟩ else none
+
+/-- The constraint that keeps a key unique in its table. A refusal that names it means the key was
+used before. -/
+def IdempotencyKey.constraint : String :=
+  "espal_idempotency_keys_once"
+
+/-- Creates the table of used keys, unless it exists. An app runs it before it serves requests. -/
+def IdempotencyKey.table : Statement :=
+  ⟨"create table if not exists espal_idempotency_keys (scope text not null, key text not null, \
+    created_at timestamptz not null default now(), constraint espal_idempotency_keys_once \
+    primary key (scope, key))",
+    #[]⟩
+
+/-- Records the key as used. The database refuses it for a key that is already recorded. -/
+def IdempotencyKey.statement (key : IdempotencyKey) : Statement :=
+  ⟨"insert into espal_idempotency_keys (scope, key) values ($1, $2)", #[key.scope, key.key]⟩
+
+/-- What a write under an idempotency key did. -/
+inductive Once where
+  /-- The key was new. The statements took effect, and these are the rows of each. -/
+  | fresh (rows : List Rows)
+  /-- The key was used before, and nothing took effect this time. -/
+  | repeated
+  deriving Repr, BEq, DecidableEq, Inhabited
+
+/-- What a batch that began with a key's statement means for the write. A unique refusal that
+names the key's constraint is a repeat, and any other refusal stays a refusal. -/
+def Once.ofBatch : Except DbError (List Rows) → Except DbError Once
+  | .ok rows => .ok (.fresh rows.tail)
+  | .error (.unique name) =>
+    if name == IdempotencyKey.constraint then .ok .repeated else .error (.unique name)
+  | .error error => .error error
+
 /-- What a handler may ask for. The index is the type of the answer. -/
 inductive Op : Type → Type 1 where
   /-- The time, in milliseconds since the Unix epoch. -/
@@ -147,23 +200,28 @@ inductive Op : Type → Type 1 where
   | statement? (s : Statement) : Op Answer
   /-- Sends statements that take effect together or not at all. -/
   | atomically (ss : List Statement) : Op (Except DbError (List Rows))
+  /-- Sends statements that take effect together, and only when `key` wasn't used before. -/
+  | once (key : IdempotencyKey) (ss : List Statement) : Op (Except DbError Once)
 
 /-- What an operation costs. A statement costs one, whether it reads or writes, and a batch costs
-one for each of its statements. The others cost nothing. -/
+one for each of its statements. A write under a key costs one more, for the key's own statement.
+The others cost nothing. -/
 def Op.cost : {β : Type} → Op β → Nat
   | _, .query _ => 1
   | _, .statement _ => 1
   | _, .query? _ => 1
   | _, .statement? _ => 1
   | _, .atomically ss => ss.length
+  | _, .once _ ss => ss.length + 1
   | _, _ => 0
 
-/-- Whether an operation leaves the database as it was. `statement`, `statement?` and
-`atomically` may change it. -/
+/-- Whether an operation leaves the database as it was. `statement`, `statement?`, `atomically`
+and `once` may change it. -/
 def Op.reads : {β : Type} → Op β → Bool
   | _, .statement _ => false
   | _, .statement? _ => false
   | _, .atomically _ => false
+  | _, .once _ _ => false
   | _, _ => true
 
 /-- The spec of every operation is empty, since `Costs` holds the bound. -/
@@ -218,6 +276,12 @@ depend on each other's rows, since they are all sent before the first answer. -/
 def atomically (ss : List Statement) : Eff (Except DbError (List Rows)) :=
   .lift (.atomically ss)
 
+/-- Sends `ss` so that they take effect together, and only when `key` wasn't used before. A first
+use gives `.fresh` with the rows of each statement and records the key with them. A later use
+gives `.repeated` and changes nothing, so a client that retries can't write twice. -/
+def once (key : IdempotencyKey) (ss : List Statement) : Eff (Except DbError Once) :=
+  .lift (.once key ss)
+
 /-! ## Running against a supplied world -/
 
 /-- What the outside answers during one request. -/
@@ -237,6 +301,8 @@ structure World where
   written : List Statement := []
   /-- The statements that may write and took effect, oldest first. -/
   committed : List Statement := []
+  /-- The idempotency keys that took effect, oldest first. -/
+  keys : List IdempotencyKey := []
   deriving Repr, BEq, DecidableEq
 
 /-- What a batch gets from `answers`, and the answers left. Each statement takes one answer, up to
@@ -287,6 +353,18 @@ def Op.answer : {β : Type} → Op β → World → β × World
         written := world.written ++ ss
         committed :=
           if (batch ss world.answers).1.isOk then world.committed ++ ss else world.committed })
+  | _, .once key ss, world =>
+    (if world.keys.contains key then .ok .repeated else (batch ss world.answers).1.map .fresh,
+      { world with
+        answers := if world.keys.contains key then world.answers else (batch ss world.answers).2
+        sent := world.sent ++ key.statement :: ss, written := world.written ++ key.statement :: ss
+        committed :=
+          if !world.keys.contains key && (batch ss world.answers).1.isOk then
+            world.committed ++ key.statement :: ss
+          else world.committed
+        keys :=
+          if !world.keys.contains key && (batch ss world.answers).1.isOk then world.keys ++ [key]
+          else world.keys })
 
 /-- The result of a program with any index against `world`, and the world after it. -/
 def run {α : Type} {w : Wp α} (x : FreerD Op opWp α w) (world : World) : α × World :=
