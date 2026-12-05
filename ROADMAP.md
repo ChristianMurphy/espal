@@ -347,6 +347,25 @@ The guarantee has these gaps:
 
 A fault test that kills processes under load while clients retry, then counts rows, is still to come.
 
+### Updates don't overwrite a newer version
+
+A row carries a version number, and a response sends it as a strong `ETag`, such as `"7"`, through `Tagged`. A client that updates the row sends the tag back in `If-Match`. A handler reads the header by taking an argument of type `IfMatch`, on a `POST`, `PUT`, `PATCH` or `DELETE` row.
+
+The statement that writes also makes the check, so no other write can come between the two. The handler passes `IfMatch.param` as one parameter, and its `where` clause compares it with the row's version. A statement that returns no row found no such row at an allowed version, and the handler answers `412` with `PreconditionFailed`.
+
+`ETag.parse?_toString` and `ETag.toString_of_parse?` show that a tag has one spelling. `IfMatch.parse?_toString` shows that a client that sends back one tag is allowed for that version and no other. `withIfMatch_error` shows that the handler doesn't run for a request the header refuses. A request without `If-Match` gets `428`, and a value that isn't `*` or a list of tags gets `400`.
+
+`If-Match` compares tags character by character, as RFC 9110 requires. A weak tag, a tag that isn't a version, and a version with leading zeros are well formed and allow nothing.
+
+`lake exe postgres-test` checks the `where` clause against a real server. Twenty updates that state the same version race on one row, and one of them writes.
+
+The guarantee has these gaps:
+
+- No theorem ties a handler's SQL to the header. A handler that takes an `IfMatch` and leaves it out of its `where` clause overwrites newer versions. That proof needs the [model package](#packages) to write the update.
+- A property test covers a printed list of tags, and no proof does.
+- A test sends the header through the server, and no proof covers that step.
+- `If-None-Match`, weak tags on responses and `304` are still to come.
+
 ### Every endpoint checks permission
 
 Each endpoint declares the permission it needs, and the `api` macro rejects an endpoint that declares none. A public endpoint says so explicitly. The handler receives a value that only the permission check can construct, so a handler that skips the check fails to compile.

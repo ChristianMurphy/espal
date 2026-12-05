@@ -76,7 +76,8 @@ def respond (database : Database) (program : Eff Reply) : ContextAsync (Response
 def requestHead (request : Request Body.Stream) : Head :=
   let headers := request.line.headers
   { contentType := (headers.get? .contentType).map (·.value)
-    idempotencyKeys := ((headers.getAll? (.mk "idempotency-key")).getD #[]).toList.map (·.value) }
+    idempotencyKeys := ((headers.getAll? (.mk "idempotency-key")).getD #[]).toList.map (·.value)
+    ifMatch := ((headers.getAll? (.mk "if-match")).getD #[]).toList.map (·.value) }
 
 /-- The response of `endpoint` to `request`. A route that takes a body reads at most `maxBody`
 bytes of it. -/

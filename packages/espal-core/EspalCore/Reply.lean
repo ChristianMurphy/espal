@@ -53,6 +53,8 @@ structure Head where
   contentType : Option String := none
   /-- Every value of the `Idempotency-Key` header, in the order the request sent them. -/
   idempotencyKeys : List String := []
+  /-- Every value of the `If-Match` header, in the order the request sent them. -/
+  ifMatch : List String := []
   deriving Inhabited, Repr
 
 /-- What a route does once its path matched. -/

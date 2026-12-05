@@ -8,6 +8,7 @@ module
 public import EspalCore.Access
 public import EspalCore.Budget
 public meta import EspalCore.Budget
+public import EspalCore.ETag
 public import EspalCore.Handler
 public import EspalCore.Reply
 public import EspalRoute.Table
@@ -29,7 +30,9 @@ gives a method, a path and a handler. The handler's signature gives the rest. It
 the access value. The path capture with the same name fills a later argument, which must be a `Nat`
 or a `String`. An argument of type `IdempotencyKey` reads the `Idempotency-Key` header, under a
 scope made of the row's method and path, and only a POST, PUT or PATCH row takes one. A request
-without one usable key gets `400`. An argument with no capture of its name reads the query parameter of that name
+without one usable key gets `400`. An argument of type `IfMatch` reads the `If-Match` header,
+and only a POST, PUT, PATCH or DELETE row takes one. A request without the header gets `428`.
+An argument with no capture of its name reads the query parameter of that name
 when its type has a `FromQuery` instance. At most one other argument is left, and it is the request
 body. Its type needs a `FromBody` instance, and only a POST, PUT or PATCH row takes one. The result type
 needs a `ToAnswer` instance, and the command wraps each handler into an `Endpoint`. A plain value
@@ -223,6 +226,8 @@ private meta structure Row where
   body? : Option Name
   /-- The argument that the `Idempotency-Key` header fills, if the handler has one. -/
   key? : Option Name
+  /-- The argument that the `If-Match` header fills, if the handler has one. -/
+  ifMatch? : Option Name
 
 /-- The last component of `n`, which names the declarations generated for it. -/
 private meta def lastComponent (n : Name) : String :=
@@ -264,6 +269,7 @@ private meta structure Signature where
   /-- The argument that the request body fills, if there is one. -/
   body? : Option Name
   key? : Option Name
+  ifMatch? : Option Name
 
 /-- Whether `cls type` has an instance. -/
 private meta def hasInstance (cls : Name) (type : Expr) : MetaM Bool := do
@@ -307,6 +313,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
     let mut queryTypes? : Option (Array Term) := some #[]
     let mut body? : Option (Name × Expr) := none
     let mut key? : Option Name := none
+    let mut ifMatch? : Option Name := none
     for decl in decls[1:] do
       if isLink decl then
         continue
@@ -330,6 +337,15 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
             `Idempotency-Key` header fills.\nOnly a POST, PUT or PATCH row takes one, and this \
             row is {methodText}."
         key? := some name
+      else if ← withReducible (isDefEq decl.type (mkConst ``Espal.IfMatch)) then
+        if let some first := ifMatch? then
+          throwError m!"handler `{shown}` takes `{first}` and `{name}` as `IfMatch` values, and \
+            a request states one `If-Match` precondition."
+        unless ["POST", "PUT", "PATCH", "DELETE"].contains methodText do
+          throwError m!"handler `{shown}` takes `{name} : IfMatch`, which the `If-Match` header \
+            fills.\nOnly a POST, PUT, PATCH or DELETE row takes one, and this row is \
+            {methodText}."
+        ifMatch? := some name
       else if ← hasInstance ``Espal.FromQuery decl.type then
         queries := queries.push name
         if ← hasLawfulQuery decl.type then
@@ -358,7 +374,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
         Return `Text` for plain text, or a type that derives `Json`."
     let sig : Signature :=
       { args := args.toList, callArgs := callArgs.toList, queries := queries.toList
-        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key? }
+        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key?, ifMatch? }
     return sig
 
 /-- The syntax of `seg` as a `Routing.PathSeg` literal. -/
@@ -394,7 +410,7 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
   do
   let callArgs : Array Term := r.callArgs.toArray.map fun n => mkIdent n
   let call ← `($(mkCIdent r.handler) {} $callArgs*)
-  if r.queries.isEmpty && r.key?.isNone then
+  if r.queries.isEmpty && r.key?.isNone && r.ifMatch?.isNone then
     match r.body? with
     | none =>
       `(Espal.Endpoint.ofValue $call)
@@ -409,6 +425,8 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
       reply ← `($decode fun $(funBinder (mkIdent body)) => $reply)
     for q in r.queries.reverse do
       reply ← `(Espal.withQuery $query $(quote q.toString) fun $(funBinder (mkIdent q)) => $reply)
+    if let some allowed := r.ifMatch? then
+      reply ← `(Espal.withIfMatch $head fun $(funBinder (mkIdent allowed)) => $reply)
     if let some key := r.key? then
       reply ← `(Espal.withKey $(quote r.scope) $head fun $(funBinder (mkIdent key)) => $reply)
     match r.body? with
@@ -527,7 +545,7 @@ elab_rules : command
         { ref := row, limit? := rowLimit?.map (·.getNat), methodText, method, path, handler, segs
           args := sig.args
           callArgs := sig.callArgs, queries := sig.queries, queryTypes? := sig.queryTypes?
-          body? := sig.body?, key? := sig.key? }
+          body? := sig.body?, key? := sig.key?, ifMatch? := sig.ifMatch? }
     -- The check `linksDisjoint` makes, run here so the error names both routes.
     let rowsArr := parsed
     for hj : j in [0:rowsArr.size] do
@@ -573,7 +591,8 @@ elab_rules : command
         instance $instName:ident : Espal.PathTo $handlerIdent $pathType := ⟨$pathFn⟩)
       let some queryTypes := r.queryTypes?
         | continue
-      let linkArgs := r.callArgs.filter fun n => some n != r.body? && some n != r.key?
+      let linkArgs :=
+        r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -670,7 +689,8 @@ elab_rules : command
       -- The `linkTo` theorem, when every query argument can be written back.
       let some queryTypes := r.queryTypes?
         | continue
-      let linkArgs := r.callArgs.filter fun n => some n != r.body? && some n != r.key?
+      let linkArgs :=
+        r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -693,17 +713,7 @@ elab_rules : command
         | .nat => none
       let callArgs : Array Term := r.callArgs.toArray.map fun n => mkIdent n
       let call ← `($handlerIdent {} $callArgs*)
-      let supplied ← match r.key?, r.body? with
-        | none, none => `(Espal.Endpoint.ofValue $call)
-        | none, some body => `(Espal.Endpoint.ofBody fun $(funBinder (mkIdent body)) => $call)
-        | some key, none =>
-          `(Espal.Endpoint.noBody fun _ head =>
-              Espal.withKey $(quote r.scope) head fun $(funBinder (mkIdent key)) =>
-                Espal.ToAnswer.answer $call)
-        | some key, some body =>
-          `(Espal.Endpoint.ofQueryBody fun _ head decode =>
-              Espal.withKey $(quote r.scope) head fun $(funBinder (mkIdent key)) =>
-                decode fun $(funBinder (mkIdent body)) => Espal.ToAnswer.answer $call)
+      let supplied ← endpointSyntax { r with queries := [] }
       let pathThm := mkIdentFrom apiId
         (apiName ++ Name.mkSimple s!"pathTo_{lastComponent r.handler}")
       let linkThm := mkIdentFrom r.ref
