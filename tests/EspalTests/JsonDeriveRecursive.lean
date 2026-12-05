@@ -19,9 +19,9 @@ namespace DeriveRecursive
 
 /-- The message from decoding `j` as `α`, or "ok". -/
 def outcome (α : Type) [FromJson α] (j : Json) : String :=
-  match (fromJson? j : Except String α) with
+  match (fromJson? j : Except DecodeError α) with
   | .ok _ => "ok"
-  | .error e => e
+  | .error e => toString e
 
 inductive Tree where
   | leaf (value : Int32)

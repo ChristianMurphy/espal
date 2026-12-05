@@ -19,9 +19,9 @@ namespace DeriveParams
 
 /-- The message from decoding `j` as `α`, or "ok". -/
 def outcome (α : Type) [FromJson α] (j : Json) : String :=
-  match (fromJson? j : Except String α) with
+  match (fromJson? j : Except DecodeError α) with
   | .ok _ => "ok"
-  | .error e => e
+  | .error e => toString e
 
 structure Page (α : Type) where
   items : Array α
@@ -58,32 +58,34 @@ structure Opaque where
 /-! Each derived instance takes codecs only for the parameters its fields use. -/
 
 /--
-info: @instLawfulDecodePage : ∀ {α : Type} [inst : ToJson α] [inst_1 : JsonDecode α] [LawfulDecode α], LawfulDecode (Page α)
+info: @instLawfulJsonPageOfTotalJson : {α : Type} →
+  [inst : ToJson α] → [inst_1 : FromJson α] → [inst_2 : LawfulJson α] → [TotalJson α] → LawfulJson (Page α)
 -/
 #guard_msgs in
-#check @instLawfulDecodePage
+#check @instLawfulJsonPageOfTotalJson
 
 /--
-info: @instLawfulDecodeMaybeOfNotNullJson : ∀ {α : Type} [inst : ToJson α] [inst_1 : JsonDecode α] [LawfulDecode α]
-  [NotNullJson α], LawfulDecode (Maybe α)
+info: @instLawfulJsonMaybeOfTotalJsonOfNotNullJson : {α : Type} →
+  [inst : ToJson α] →
+    [inst_1 : FromJson α] → [inst_2 : LawfulJson α] → [TotalJson α] → [NotNullJson α] → LawfulJson (Maybe α)
 -/
 #guard_msgs in
-#check @instLawfulDecodeMaybeOfNotNullJson
+#check @instLawfulJsonMaybeOfTotalJsonOfNotNullJson
 
-/-- info: @instLawfulDecodeKey : ∀ {α : Type}, LawfulDecode (Key α) -/
+/-- info: @instTotalJsonKey : ∀ {α : Type}, TotalJson (Key α) -/
 #guard_msgs in
-#check @instLawfulDecodeKey
+#check @instTotalJsonKey
 
-example : LawfulJson (Key Opaque) :=
+example : TotalJson (Key Opaque) :=
   inferInstance
 
-example : LawfulJson (Page (Key Opaque)) :=
+example : TotalJson (Page (Key Opaque)) :=
   inferInstance
 
-example : LawfulJson (Result String (Page Int32)) :=
+example : TotalJson (Result String (Page Int32)) :=
   inferInstance
 
-example : LawfulJson (Box.{0} Small) :=
+example : TotalJson (Box.{0} Small) :=
   inferInstance
 
 /-! The decoders work through the parameters' own decoders, with the same pointers. -/
@@ -134,12 +136,12 @@ structure Distinct (α : Type) where
 
 /-! The derived proofs use only the standard axioms. -/
 
-/-- info: 'DeriveParams.instLawfulDecodePage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'DeriveParams.instLawfulJsonPageOfTotalJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms instLawfulDecodePage
+#print axioms instLawfulJsonPageOfTotalJson
 
-/-- info: 'DeriveParams.instLawfulDecodeResult' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'DeriveParams.instLawfulJsonResultOfTotalJson' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
-#print axioms instLawfulDecodeResult
+#print axioms instLawfulJsonResultOfTotalJson
 
 end DeriveParams

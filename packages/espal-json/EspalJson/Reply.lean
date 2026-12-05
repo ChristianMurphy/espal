@@ -13,7 +13,7 @@ public import Json.Printer
 # JSON replies and bodies
 
 A handler's result with a `ToJson` instance answers `200 OK` with its JSON. A handler's body
-argument with a `JsonDecode` instance is read with `decodeBody`. So a body that isn't JSON gets the
+argument with a `FromJson` instance is read with `decodeBody`. So a body that isn't JSON gets the
 `400` problem, and one that fails its types or checks gets the `422` problem.
 -/
 
@@ -32,7 +32,7 @@ instance (priority := low) {α : Type} [ToJson α] : ToReply α :=
   ⟨fun x => ⟨200, "application/json", (compress (toJson x)).toUTF8, []⟩⟩
 
 /-- A body with a JSON decoder must declare `application/json`, and is read with `decodeBody`. -/
-instance {β : Type} [JsonDecode β] : FromBody β :=
+instance {β : Type} [FromJson β] : FromBody β :=
   ⟨"application/json", fun bytes => (decodeBody β bytes).mapError toReply⟩
 
 end Espal

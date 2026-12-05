@@ -25,18 +25,18 @@ instance : ToJson Int32 :=
   ⟨fun x => .num (Number.ofInt x.toInt)⟩
 
 /-- Reads an integer, and refuses one outside `Int32`'s range. -/
-def int32FromJson? (j : Json) : Except String Int32 := do
+def int32FromJson? (j : Json) : Except DecodeError Int32 := do
   let i ← getInt? j
   if h : Int32.minValue.toInt ≤ i ∧ i ≤ Int32.maxValue.toInt then
     pure (Int32.ofIntLE i h.1 h.2)
   else
-    throw "expected an integer from -2147483648 to 2147483647"
+    throw <| .outOfRange "an integer from -2147483648 to 2147483647"
 
 instance : FromJson Int32 :=
   ⟨int32FromJson?⟩
 
 instance : LawfulJson Int32 where
-  fromJson?_toJson x := by
+  fromJson?_toJson x _ := by
     have hlo := Int32.le_toInt x
     have hhi := Int32.toInt_lt x
     have hexp : (Number.ofInt x.toInt).exponent ≤ ((1000 : Nat) : Int) := by
@@ -53,6 +53,9 @@ instance : LawfulJson Int32 where
     dsimp only [bind, Except.bind]
     rw [dite_eq_left hcond, Int32.ofIntLE_eq_ofInt, Int32.ofInt_toInt]
     rfl
+
+instance : TotalJson Int32 :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson Int32 :=
   ⟨fun _ => nofun⟩

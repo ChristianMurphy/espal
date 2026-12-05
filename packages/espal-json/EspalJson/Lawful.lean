@@ -5,20 +5,22 @@ Authors: Christian Murphy
 -/
 module
 
-public import Json.FromTo
+public import Json.Lawful
 
 /-!
-# Lawful JSON codecs
+# Codecs that round trip for every value
 
-`LawfulJson α` says that decoding what `toJson` writes gives the value back, for every value of
-`α`. It covers the trip from a value to a `Json` tree and back. Printing and parsing are a separate
-step, which the design note's `WireJson` covers.
+lean-json's `LawfulJson α` says that decoding what `toJson` writes gives the value back, for each
+value its `Valid` admits. `TotalJson α` says `Valid` admits every value of `α`, so
+`Espal.fromJson?_toJson` holds with no premise. It covers the trip from a value to a `Json` tree
+and back. Printing and parsing are a separate step, which lean-json's `WireJson` covers.
+
+`Nat` and `Int` have no `TotalJson` instance. lean-json's decoder refuses a number that ends in
+more than a thousand zeros, so their round trip holds only below that bound.
 
 `Option α` writes `none` as `null`, so `none` and `some none` share an encoding in
 `Option (Option α)`. Its instance therefore needs `NotNullJson α`, which says no value of `α`
 encodes as `null`.
-
-The classes take the form lean-json would give them. lean-json#6 asks whether they belong there.
 -/
 
 @[expose] public section
@@ -29,90 +31,74 @@ namespace Espal
 
 open Json
 
-/-- `fromJson?` reads back what `toJson` writes. -/
-class LawfulJson (α : Type u) [ToJson α] [FromJson α] : Prop where
-  /-- Decoding an encoded value gives that value back. -/
-  fromJson?_toJson (x : α) : fromJson? (toJson x) = .ok x
+/-- Every value of `α` meets lean-json's condition for a round trip. -/
+class TotalJson (α : Type u) [ToJson α] [FromJson α] [LawfulJson α] : Prop where
+  /-- `LawfulJson.Valid` admits every value. -/
+  valid (x : α) : LawfulJson.Valid x
 
 /-- `toJson` never writes `null`, so `Option α` can use `null` for `none`. -/
 class NotNullJson (α : Type u) [ToJson α] : Prop where
   /-- No value encodes as `null`. -/
   toJson_ne_null (x : α) : toJson x ≠ .null
 
-export LawfulJson (fromJson?_toJson)
 export NotNullJson (toJson_ne_null)
 
-instance : LawfulJson Json :=
-  ⟨fun _ => rfl⟩
+/-- `fromJson?` reads back what `toJson` writes, for every value. -/
+theorem fromJson?_toJson {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α] (x : α) :
+    fromJson? (toJson x) = .ok x :=
+  LawfulJson.fromJson?_toJson x (TotalJson.valid x)
 
-instance : LawfulJson Number :=
-  ⟨fun _ => rfl⟩
+instance : TotalJson Json :=
+  ⟨fun _ => trivial⟩
+
+instance : TotalJson Number :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson Number :=
   ⟨fun _ => nofun⟩
 
-instance : LawfulJson Bool :=
-  ⟨fun _ => rfl⟩
+instance : TotalJson Bool :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson Bool :=
   ⟨fun _ => nofun⟩
 
-instance : LawfulJson String :=
-  ⟨fun _ => rfl⟩
+instance : TotalJson String :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson String :=
   ⟨fun _ => nofun⟩
 
-instance : LawfulJson Unit :=
-  ⟨fun () => rfl⟩
+instance : TotalJson Unit :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson Unit :=
   ⟨fun _ => nofun⟩
 
-instance {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] : LawfulJson (Array α) where
-  fromJson?_toJson xs := by
-    show Array.mapM fromJson? (xs.map toJson) = .ok xs
-    rw [Array.mapM_map]
-    have : (fromJson? ∘ toJson : α → Except String α) = fun x => pure x := by
-      funext x
-      exact fromJson?_toJson x
-    rw [this, Array.mapM_pure, Array.map_id']
-    rfl
+instance {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α] : TotalJson (Array α) :=
+  ⟨fun _ x _ => TotalJson.valid x⟩
 
 instance {α : Type u} [ToJson α] : NotNullJson (Array α) :=
   ⟨fun _ => nofun⟩
 
-instance {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] : LawfulJson (List α) where
-  fromJson?_toJson l := by
-    show Array.toList <$> fromJson? (toJson l.toArray) = .ok l
-    rw [fromJson?_toJson]
-    rfl
+instance {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α] : TotalJson (List α) :=
+  ⟨fun _ x _ => TotalJson.valid x⟩
 
 instance {α : Type u} [ToJson α] : NotNullJson (List α) :=
   ⟨fun _ => nofun⟩
 
-instance {α : Type u} {β : Type v} [ToJson α] [FromJson α] [LawfulJson α] [ToJson β] [FromJson β]
-    [LawfulJson β] : LawfulJson (α × β)
-    where
-  fromJson?_toJson p := by
-    obtain ⟨a, b⟩ := p
-    show prodFromJson? (.arr #[toJson a, toJson b]) = _
-    simp [prodFromJson?, fromJson?_toJson]
-    rfl
+instance {α : Type u} {β : Type v} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α] [ToJson β]
+    [FromJson β] [LawfulJson β] [TotalJson β] : TotalJson (α × β) :=
+  ⟨fun p => ⟨TotalJson.valid p.1, TotalJson.valid p.2⟩⟩
 
 instance {α : Type u} {β : Type v} [ToJson α] [ToJson β] : NotNullJson (α × β) :=
   ⟨fun _ => nofun⟩
 
-instance {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [NotNullJson α] : LawfulJson (Option α)
+instance {α : Type u} [ToJson α] [FromJson α] [LawfulJson α] [TotalJson α] [NotNullJson α] :
+    TotalJson (Option α)
     where
-  fromJson?_toJson
-    | none => rfl
-    | some a => by
-      show optionFromJson? (toJson a) = _
-      unfold optionFromJson?
-      split
-      · next h => exact absurd h (toJson_ne_null a)
-      · simp [fromJson?_toJson]
-        rfl
+  valid
+    | none => trivial
+    | some a => ⟨TotalJson.valid a, toJson_ne_null a⟩
 
 end Espal

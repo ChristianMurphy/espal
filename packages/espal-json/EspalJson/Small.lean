@@ -55,18 +55,18 @@ instance : ToJson Small :=
   ⟨fun s => .num (Number.ofNat s.val)⟩
 
 /-- Reads a natural number, and refuses one of 2^53 or more. -/
-def smallFromJson? (j : Json) : Except String Small := do
+def smallFromJson? (j : Json) : Except DecodeError Small := do
   let n ← getNat? j
   if h : n < 2 ^ 53 then
     pure ⟨n, h⟩
   else
-    throw "expected a natural number below 2^53"
+    throw <| .outOfRange "a natural number below 2^53"
 
 instance : FromJson Small :=
   ⟨smallFromJson?⟩
 
 instance : LawfulJson Small where
-  fromJson?_toJson s := by
+  fromJson?_toJson s _ := by
     obtain ⟨n, hn⟩ := s
     have hexp : (Number.ofNat n).exponent ≤ ((1000 : Nat) : Int) := by
       have := Number.exponent_ofInt_le (i := (n : Int)) (k := 16) (by omega)
@@ -80,6 +80,9 @@ instance : LawfulJson Small where
     dsimp only [bind, Except.bind]
     rw [dite_eq_left hn]
     rfl
+
+instance : TotalJson Small :=
+  ⟨fun _ => trivial⟩
 
 instance : NotNullJson Small :=
   ⟨fun _ => nofun⟩

@@ -6,7 +6,7 @@ Authors: Christian Murphy
 module
 
 public import EspalCore.Secret
-public import EspalJson.Decode
+public import Json.FromTo
 
 /-!
 # Secrets in JSON
@@ -22,7 +22,7 @@ namespace Espal
 open Json
 
 /-- A secret is read as the value it holds. -/
-instance {α : Type} [JsonDecode α] : JsonDecode (Secret α) where
-  decode pointer j := Secret.wrap <$> decode pointer j
+instance {α : Type} [FromJson α] : FromJson (Secret α) where
+  fromJson? j := Secret.wrap <$> fromJson? j
 
 end Espal

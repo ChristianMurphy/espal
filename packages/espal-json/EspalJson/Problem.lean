@@ -5,14 +5,14 @@ Authors: Christian Murphy
 -/
 module
 
-public import EspalJson.Decode
+public import Json.FromTo
 public import Json.Parser
 
 /-!
 # Problem details for request bodies
 
 `decodeBody` parses and decodes a request body. A body that isn't JSON gives a `400` problem. A
-body that parses but fails its types or checks gives a `422` problem, which lists every failure.
+body that parses but fails its types or checks gives a `422` problem, which lists the failures, up to lean-json's limit of 100.
 Each failure has its JSON Pointer as a URI fragment, such as `#/items/1/price`. `Problem` encodes
 to the `application/problem+json` shape of RFC 9457.
 -/
@@ -32,7 +32,7 @@ structure Problem where
   /-- The HTTP status code. -/
   status : Nat
   /-- Each failure in the body, if the body failed validation. -/
-  errors : Array DecodeError
+  errors : Array DecodeError.Issue
   deriving Repr, BEq, DecidableEq, Inhabited
 
 /-- Whether a URI fragment may hold the byte as it is, by RFC 3986. -/
@@ -46,8 +46,8 @@ def hexDigit (n : UInt8) : Char :=
 
 /-- The pointer as a URI fragment, such as `#/items/1/price`. Bytes that a fragment can't hold are
 percent-encoded, as RFC 6901 says. -/
-def DecodeError.fragment (e : DecodeError) : String :=
-  e.pointerString.toUTF8.foldl (init := "#") fun s b =>
+def issueFragment (issue : DecodeError.Issue) : String :=
+  (Path.toPointer issue.path).toUTF8.foldl (init := "#") fun s b =>
     if fragmentByte b then s.push (Char.ofNat b.toNat)
     else (s.push '%').push (hexDigit (b >>> 4)) |>.push (hexDigit (b &&& 0xf))
 
@@ -62,32 +62,34 @@ instance : ToJson Problem where
           ("errors",
             .arr
               (p.errors.map fun e =>
-                .obj #[("pointer", .str e.fragment), ("detail", .str e.detail)])))
+                .obj #[("pointer", .str (issueFragment e)), ("detail", .str e.kind.message)])))
 
 /-- The `400` problem for a body that isn't JSON. -/
 def Problem.malformedJson : Problem :=
   ⟨"/problems/malformed-json", "The request body is not valid JSON", 400, #[]⟩
 
 /-- The `422` problem for a body that parsed but failed its types or checks. -/
-def Problem.validation (errors : Array DecodeError) : Problem :=
+def Problem.validation (errors : Array DecodeError.Issue) : Problem :=
   ⟨"/problems/validation", "The request body failed validation", 422, errors⟩
 
 /-- Parses and decodes a request body. Malformed JSON gives a `400` problem, and a body that
 parses but fails its types or checks gives a `422`. -/
-def decodeBody (α : Type) [JsonDecode α] (body : ByteArray) : Except Problem α :=
+def decodeBody (α : Type) [FromJson α] (body : ByteArray) : Except Problem α :=
   match parseBytes body with
   | .error _ => .error .malformedJson
   | .ok j =>
-    match decode [] j with
+    match fromJson? j with
     | .ok x => .ok x
-    | .error errors => .error (.validation errors)
+    | .error e => .error (.validation e.issues)
 
 /-- A `400` means the body didn't parse, and a `422` carries exactly the decoder's failures. -/
-theorem status_of_decodeBody_error {α : Type} [JsonDecode α] {body : ByteArray} {p : Problem}
+theorem status_of_decodeBody_error {α : Type} [FromJson α] {body : ByteArray} {p : Problem}
     (h : decodeBody α body = .error p) :
     (p.status = 400 ∧ (parseBytes body).toOption = none) ∨
       (p.status = 422 ∧
-        ∃ j, parseBytes body = .ok j ∧ (decode [] j : Except _ α) = .error p.errors) := by
+        ∃ j e,
+          parseBytes body = .ok j ∧
+            (fromJson? j : Except DecodeError α) = .error e ∧ p.errors = e.issues) := by
   unfold decodeBody at h
   split at h
   · rename_i hp
@@ -96,8 +98,8 @@ theorem status_of_decodeBody_error {α : Type} [JsonDecode α] {body : ByteArray
   · rename_i j hp
     split at h
     · exact absurd h nofun
-    · rename_i errors hd
+    · rename_i e hd
       cases h
-      exact .inr ⟨rfl, j, hp, hd⟩
+      exact .inr ⟨rfl, j, e, hp, hd, rfl⟩
 
 end Espal

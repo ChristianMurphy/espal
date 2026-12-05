@@ -26,16 +26,16 @@ instance : ToJson Int64 :=
   ⟨fun x => .str (toString x.toInt)⟩
 
 /-- Reads the one decimal spelling of an `Int64`, and refuses an integer outside its range. -/
-def int64FromJson? (j : Json) : Except String Int64 := do
+def int64FromJson? (j : Json) : Except DecodeError Int64 := do
   let s ← getStr? j
   match decimalInt? s 20 with
   | none =>
-    throw "expected a string holding a decimal integer"
+    throw <| .wrongType "a string holding a decimal integer"
   | some i =>
     if h : Int64.minValue.toInt ≤ i ∧ i ≤ Int64.maxValue.toInt then
       pure (Int64.ofIntLE i h.1 h.2)
     else
-      throw "expected an integer from -9223372036854775808 to 9223372036854775807"
+      throw <| .outOfRange "an integer from -9223372036854775808 to 9223372036854775807"
 
 instance : FromJson Int64 :=
   ⟨int64FromJson?⟩
@@ -53,7 +53,7 @@ theorem length_toString_toInt (x : Int64) : (toString x.toInt).length ≤ 20 := 
     omega
 
 instance : LawfulJson Int64 where
-  fromJson?_toJson x := by
+  fromJson?_toJson x _ := by
     show int64FromJson? (.str (toString x.toInt)) = .ok x
     have hcond : Int64.minValue.toInt ≤ x.toInt ∧ x.toInt ≤ Int64.maxValue.toInt :=
       ⟨x.minValue_le_toInt, x.toInt_le⟩
@@ -62,12 +62,15 @@ instance : LawfulJson Int64 where
     rw [dite_eq_left hcond, Int64.ofIntLE_toInt]
     rfl
 
+instance : TotalJson Int64 :=
+  ⟨fun _ => trivial⟩
+
 instance : NotNullJson Int64 :=
   ⟨fun _ => nofun⟩
 
 /-- The decoder for `Int64` takes only the spelling that its encoder writes. -/
 theorem Int64.toJson_of_fromJson? {j : Json} {x : Int64}
-    (h : (fromJson? j : Except String Int64) = .ok x) : toJson x = j := by
+    (h : (fromJson? j : Except DecodeError Int64) = .ok x) : toJson x = j := by
   change int64FromJson? j = .ok x at h
   unfold int64FromJson? at h
   cases j with

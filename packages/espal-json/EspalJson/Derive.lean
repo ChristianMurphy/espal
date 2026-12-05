@@ -11,8 +11,8 @@ public meta import Lean.Elab.Deriving.Basic
 /-!
 # `deriving Json`
 
-`deriving Json` writes `ToJson`, `JsonDecode` and `FromJson` instances, and proves `LawfulDecode`,
-`LawfulJson` and `NotNullJson`.
+`deriving Json` writes `ToJson` and `FromJson` instances, and proves lean-json's `LawfulJson` with
+`TotalJson` and `NotNullJson`.
 
 - A structure becomes an object with one key per data field, in declaration order. Optional
   fields follow the convention in `EspalJson.Object`.
@@ -24,7 +24,7 @@ The decoder reads every data field and reports each failure. Once they all decod
 each proof field, such as `ok : lo ≤ hi`, and reports each one that fails by its name. It also
 reports every key the type doesn't have.
 
-Each data field's type needs a `LawfulDecode` instance, and an optional field's type also needs
+Each data field's type needs a `TotalJson` instance, and an optional field's type also needs
 `NotNullJson`. A parameter that a data field's type mentions, such as `α` in `items : Array α`,
 gets the same instances as arguments of the derived instances. It gets `NotNullJson` only if a
 field needs it.
@@ -33,7 +33,7 @@ A field whose type is the type being derived, or an `Array`, `List` or `Option` 
 codec recursive. Its decoder counts down from the depth of the input, as `EspalJson.Recursive`
 describes. The handler can't yet take a type with indices.
 
-`deriving JsonDecode` writes only the decoder, for a structure without parameters. A request body
+`deriving FromJson` writes only the decoder, for a structure without parameters. A request body
 that holds a value with no encoder, such as a `Secret`, derives it. The decoder reads fields,
 decides checks and reports unknown keys as the one from `deriving Json` does.
 -/
@@ -231,14 +231,16 @@ meta def withCodecInstances {α : Type} (params : List (Expr × Bool)) (k : Meta
   | [] => k
   | (p, notNull) :: rest => do
     withLocalDecl `inst .instImplicit (← mkAppM ``Json.ToJson #[p]) fun _ => do
-        withLocalDecl `inst .instImplicit (← mkAppM ``JsonDecode #[p]) fun _ => do
-            withLocalDecl `inst .instImplicit (← mkAppOptM ``LawfulDecode #[p, none, none]) fun _ =>
-                do
-                if notNull then
-                  withLocalDecl `inst .instImplicit (← mkAppOptM ``NotNullJson #[p, none]) fun _ =>
+        withLocalDecl `inst .instImplicit (← mkAppM ``Json.FromJson #[p]) fun _ => do
+            withLocalDecl `inst .instImplicit (← mkAppOptM ``Json.LawfulJson #[p, none, none])
+                fun _ => do
+                withLocalDecl `inst .instImplicit (← mkAppOptM ``TotalJson #[p, none, none, none])
+                    fun _ => do
+                    if notNull then
+                      withLocalDecl `inst .instImplicit (← mkAppOptM ``NotNullJson #[p, none])
+                          fun _ => withCodecInstances rest k
+                    else
                       withCodecInstances rest k
-                else
-                  withCodecInstances rest k
 
 /-- The first data field without the instances its round trip needs, as a reason to refuse. -/
 meta def missingInstance (declName : Name) (data : Array (Name × Expr)) :
@@ -246,7 +248,7 @@ meta def missingInstance (declName : Name) (data : Array (Name × Expr)) :
   for (f, type) in data do
     let inner ← codecType declName f type
     let optional := (← fieldKey declName f).2
-    for cls in (if optional then [``LawfulDecode, ``NotNullJson] else [``LawfulDecode]) do
+    for cls in (if optional then [``TotalJson, ``NotNullJson] else [``TotalJson]) do
       unless ← hasInstance cls inner do
         return some m!"the field {f} has type {inner}, which has no {.ofConstName cls} instance"
   return none
@@ -320,92 +322,93 @@ meta def encodeStep (acc : Term) (key : String) (optional : Bool) (value : Term)
   else `(Espal.pushField $acc $(quote key) $value)
 
 /-- How the decoder reads one data field, with the type it reads at. -/
-meta def readField (pointer fields : Ident) (key : String) (optional : Bool) (type : Term) :
+meta def readField (fields : Ident) (key : String) (optional : Bool) (type : Term) :
     TermElabM Term :=
-  if optional then
-    `((Espal.optField $pointer $fields $(quote key) : Except (Array Espal.DecodeError) $type))
-  else `((Espal.field $pointer $fields $(quote key) : Except (Array Espal.DecodeError) $type))
+  if optional then `((Espal.optField $fields $(quote key) : Except _root_.Json.DecodeError $type))
+  else `((Espal.field $fields $(quote key) : Except _root_.Json.DecodeError $type))
 
 /-- Reads every data field, as nested pairs so that one failure doesn't hide another. -/
 meta def readAll (reads : Array Term) (vars : Array Ident) : TermElabM (Term × Term) := do
   match (reads.zip vars).toList.reverse with
   | (lastRead, lastVar) :: earlier =>
     earlier.foldlM (init := ((lastRead : Term), (lastVar : Term))) fun (read, pat) (r, v) =>
-        return (← `(Espal.both $r $read), ← `(($v, $pat)))
+        return (← `(_root_.Json.DecodeError.both $r $read), ← `(($v, $pat)))
   | [] =>
-    return (← `((Except.ok () : Except (Array Espal.DecodeError) Unit)), ← `(()))
+    return (← `((Except.ok () : Except _root_.Json.DecodeError Unit)), ← `(()))
 
 /--
 Decides each proof field in turn, and then builds the value. When one fails, the decoder reports
 it with every later check that fails too.
 -/
-meta def decideChecks (pointer extra : Ident) (done : Term) :
-    List (Name × Ident × Term) → TermElabM Term
+meta def decideChecks (extra : Ident) (done : Term) : List (Name × Ident × Term) → TermElabM Term
   | [] => pure done
   | (f, h, p) :: rest => do
-    let inner ← decideChecks pointer extra done rest
-    let failed ←
-      ((f, h, p) :: rest).foldrM (init := (extra : Term)) fun (g, _, q) acc =>
-          `(Espal.check $pointer $(quote s!"fails the check {g}") $q ++ $acc)
-    `(if $h:ident : $p then $inner else Except.error $failed)
+    let inner ← decideChecks extra done rest
+    let later ←
+      rest.foldrM (init := (extra : Term)) fun (g, _, q) acc =>
+          `(Espal.also (Espal.check $(quote s!"fails the check {g}") $q) $acc)
+    `(if $h:ident : $p then $inner
+        else Except.error (Espal.checkFailed $(quote s!"fails the check {f}") $later))
 
 /--
 Decodes the fields of one object and builds `value` from them. It reports the keys outside
 `keys` beside every other failure.
 -/
-meta def decodeObject (pointer fields : Ident) (keys : Array String) (reads : Array Term)
+meta def decodeObject (fields : Ident) (keys : Array String) (reads : Array Term)
     (vars : Array Ident) (checks : List (Name × Ident × Term)) (value : Term) : TermElabM Term := do
   let extra := mkIdent (← mkFreshUserName `extra)
   let failures := mkIdent (← mkFreshUserName `failures)
   let (read, pat) ← readAll reads vars
-  let body ← decideChecks pointer extra (← `(Espal.finish $extra $value)) checks
+  let body ← decideChecks extra (← `(Espal.finish $extra $value)) checks
   let keys : Array Term := keys.map quote
-  `(let $extra :=Espal.unknownKeys $pointer $fields [$keys,*]
+  `(let $extra :=Espal.unknownKeys $fields [$keys,*]
       match $read:term with
       | .ok $pat => $body
-      | .error $failures => .error ($failures ++ $extra))
+      | .error $failures => .error (Espal.failed $failures $extra))
 
 /-- The encoder's and the decoder's headers, which bind the parameters and their codecs. -/
 meta def defHeaders (ps : Params) :
     TermElabM
       (Array (TSyntax ``Parser.Term.bracketedBinder) ×
         Array (TSyntax ``Parser.Term.bracketedBinder)) :=
-  return (← ps.binders #[``Json.ToJson] false, ← ps.binders #[``JsonDecode] false)
+  return (← ps.binders #[``Json.ToJson] false, ← ps.binders #[``Json.FromJson] false)
 
 /--
-The instances at the end of every derived codec. The term `decode` gives the `JsonDecode`
-instance.
+The instances at the end of every derived codec. The term `decode` reads a value, and `lawful`
+proves that it reads back what the encoder writes.
 -/
 meta def instanceCmds (ps : Params) (T enc : Ident) (decode lawful notNull : Term) :
     TermElabM (Array Command) := do
   let ty ← ps.applied T
   let (encB, decB) ← defHeaders ps
-  let lawB ← ps.binders #[``Json.ToJson, ``JsonDecode, ``LawfulDecode] true
+  let lawB ← ps.binders #[``Json.ToJson, ``Json.FromJson, ``Json.LawfulJson, ``Espal.TotalJson] true
+  let roundTrip := mkIdent (← mkFreshUserName `fromJson?_toJson)
   return #[←
         `(
 instance $encB:bracketedBinder* : _root_.Json.ToJson $ty :=
 ⟨$enc⟩),
       ←
         `(
-instance $decB:bracketedBinder* : Espal.JsonDecode $ty :=
-$decode),
+instance $decB:bracketedBinder* : _root_.Json.FromJson $ty :=
+⟨$decode⟩),
       ←
         `(
 set_option linter.unusedSimpArgs false in
-instance $lawB:bracketedBinder* : Espal.LawfulDecode $ty :=
+theorem $roundTrip:ident $lawB:bracketedBinder* :
+    ∀ x : $ty, _root_.Json.FromJson.fromJson? (_root_.Json.ToJson.toJson x) = Except.ok x :=
   $lawful),
       ←
         `(
+instance $lawB:bracketedBinder* : _root_.Json.LawfulJson $ty where
+fromJson?_toJson x _ := $roundTrip x),
+      ←
+        `(
+instance $lawB:bracketedBinder* : Espal.TotalJson $ty :=
+⟨fun _ => trivial⟩),
+      ←
+        `(
 instance $encB:bracketedBinder* : Espal.NotNullJson $ty :=
-$notNull),
-      ←
-        `(
-instance $decB:bracketedBinder* : _root_.Json.FromJson $ty :=
-Espal.JsonDecode.toFromJson $ty),
-      ←
-        `(
-instance $lawB:bracketedBinder* : Espal.LawfulJson $ty :=
-Espal.JsonDecode.lawfulJson $ty)]
+$notNull)]
 
 /-- The simp set of every derived round-trip proof, with the proofs to decide checks by. -/
 meta def simpArgs (enc dec : Ident) (proofs : Array Term) :
@@ -446,7 +449,6 @@ meta def structureCommands (declName : Name) (data proofs : Array Name) (ps : Pa
   let enc := mkIdent (← mkFreshUserName `encodeJson)
   let dec := mkIdent (← mkFreshUserName `decodeJson)
   let self := mkIdent (← mkFreshUserName `self)
-  let pointer := mkIdent (← mkFreshUserName `pointer)
   let fields := mkIdent (← mkFreshUserName `fields)
   let keyed ← data.mapM fun f => return (f, ← fieldKey declName f)
   let mut obj ← `((#[] : Array (String × _root_.Json)))
@@ -456,26 +458,25 @@ meta def structureCommands (declName : Name) (data proofs : Array Name) (ps : Pa
   let hyps ← proofs.mapM fun f => return mkIdent (← mkFreshUserName f)
   let reads ←
     keyed.mapM fun (f, key, optional) => do
-        readField pointer fields key optional (← `(espal_json_field_type% $ty $(mkIdent f)))
+        readField fields key optional (← `(espal_json_field_type% $ty $(mkIdent f)))
   let props ← proofs.mapM fun f => `(espal_json_field_type% $ty $(mkIdent f) $vars*)
   let names := (data ++ proofs).map mkIdent
   let values := vars ++ hyps
   let value ← `({ $[$names:ident := $values],* })
   let body ←
-    decodeObject pointer fields (keyed.map (·.2.1)) reads vars (proofs.zip (hyps.zip props)).toList
+    decodeObject fields (keyed.map (·.2.1)) reads vars (proofs.zip (hyps.zip props)).toList
       value
   let simpArgs ← simpArgs enc dec (← proofs.mapM fun f => `(($self).$(mkIdent f):ident))
-  let missing := quote "expected an object"
+  let missing := quote "an object"
   return #[
     ← `(def $enc $encB:bracketedBinder* ($self : $ty) : _root_.Json := _root_.Json.obj $obj),
-    ← `(def $dec $decB:bracketedBinder* ($pointer : List String) :
-          _root_.Json → Except (Array Espal.DecodeError) $ty
+    ← `(def $dec $decB:bracketedBinder* : _root_.Json → Except _root_.Json.DecodeError $ty
         | .obj $fields => $body
-        | _ => .error #[⟨$pointer, $missing⟩])] ++
-    (← instanceCmds ps T enc (← `(⟨$dec⟩))
-        (← `(⟨fun $pointer $self => by
-              show $dec $pointer ($enc $self) = .ok $self
-              simp [$simpArgs,*]⟩))
+        | _ => .error (.wrongType $missing))] ++
+    (← instanceCmds ps T enc (← `($dec))
+        (← `(fun $self => by
+              show $dec ($enc $self) = .ok $self
+              simp [$simpArgs,*]))
         (← `(⟨fun _ => nofun⟩)))
 
 /-- The JSON name of a constructor. -/
@@ -492,7 +493,6 @@ meta def enumCommands (declName : Name) (ctors : List Name) : TermElabM (Array C
   let (encB, decB) ← defHeaders ps
   let enc := mkIdent (← mkFreshUserName `encodeJson)
   let dec := mkIdent (← mkFreshUserName `decodeJson)
-  let pointer := mkIdent (← mkFreshUserName `pointer)
   let tag := mkIdent (← mkFreshUserName `tag)
   let x := mkIdent (← mkFreshUserName `x)
   let tags ← ctors.mapM fun c => return (c, ← ctorTag declName c)
@@ -500,23 +500,27 @@ meta def enumCommands (declName : Name) (ctors : List Name) : TermElabM (Array C
     tags.toArray.mapM fun (c, s) =>
         `(Lean.Parser.Term.matchAltExpr| | $(mkCIdent c):ident => _root_.Json.str $(quote s))
   let expected := quote s!"expected one of {", ".intercalate (tags.map (·.2))}"
-  let unknown ← `(Except.error #[⟨$pointer, $expected⟩])
+  let unknown ← `(Except.error (_root_.Json.DecodeError.custom $expected))
   let chain ←
     tags.foldrM (init := unknown) fun (c, s) rest =>
         `(if $tag == $(quote s) then Except.ok $(mkCIdent c) else $rest)
-  let wrongType := quote "expected a string"
-  return #[
-    ← `(def $enc $encB:bracketedBinder* : $ty → _root_.Json
-        $encAlts:matchAlt*),
-    ← `(def $dec $decB:bracketedBinder* ($pointer : List String) :
-          _root_.Json → Except (Array Espal.DecodeError) $ty
-        | .str $tag => $chain
-        | _ => .error #[⟨$pointer, $wrongType⟩])] ++
-    (← instanceCmds ps T enc (← `(⟨$dec⟩))
-        (← `(⟨fun $pointer $x => by
-              show $dec $pointer ($enc $x) = .ok $x
-              cases $x:ident <;> simp [$enc:ident, $dec:ident]⟩))
-        (← `(⟨fun $x => by cases $x:ident <;> nofun⟩)))
+  let wrongType := quote "a string"
+  return #[←
+          `(
+def $enc $encB:bracketedBinder* : $ty → _root_.Json
+$encAlts:matchAlt*),
+        ←
+          `(
+def $dec $decB:bracketedBinder* : _root_.Json → Except _root_.Json.DecodeError $ty
+| .str $tag => $chain
+| _ => .error (.wrongType $wrongType))] ++
+      (←
+        instanceCmds ps T enc (← `($dec))
+            (←
+              `(fun $x => by
+                  show $dec ($enc $x) = .ok $x
+                  cases $x:ident <;> simp [$enc:ident, $dec:ident]))
+            (← `(⟨fun $x => by cases $x:ident <;> nofun⟩)))
 
 /--
 A constructor's arguments, each with whether it is a proof, and the name and type of each data
@@ -559,7 +563,7 @@ structure TaggedCtor where
 
 open TSyntax.Compat in
 /-- What one constructor adds to the encoder, the decoder and the proof. -/
-meta def taggedCtor (declName : Name) (ps : Params) (enc dec pointer fields : Ident)
+meta def taggedCtor (declName : Name) (ps : Params) (enc dec fields : Ident)
     (c : Name) (args : Array (Name × Bool)) : TermElabM TaggedCtor := do
   let s ← ctorTag declName c
   let C := mkCIdent c
@@ -586,7 +590,7 @@ meta def taggedCtor (declName : Name) (ps : Params) (enc dec pointer fields : Id
       encPats := encPats.push a
       obj ← encodeStep obj key optional a
       keys := keys.push key
-      reads := reads.push (← readField pointer fields key optional
+      reads := reads.push (← readField fields key optional
         (← `(espal_json_arg_type% $ctorApp $(quote i))))
       vars := vars.push v
   let checks ←
@@ -599,9 +603,9 @@ meta def taggedCtor (declName : Name) (ps : Params) (enc dec pointer fields : Id
     encAlt := ← `(Lean.Parser.Term.matchAltExpr| | @$C:ident $encPats* => _root_.Json.obj $obj)
     proofAlt := ← `(Lean.Parser.Term.matchAltExpr|
       | @$C:ident $proofPats* => by
-        show $dec $pointer ($enc $pattern) = .ok $pattern
+        show $dec ($enc $pattern) = .ok $pattern
         simp [$simpArgs,*])
-    decode := (s, ← decodeObject pointer fields keys reads vars checks.toList
+    decode := (s, ← decodeObject fields keys reads vars checks.toList
       (← `($ctorApp $decoded*))) }
 
 open TSyntax.Compat in
@@ -613,31 +617,36 @@ meta def taggedCommands (declName : Name) (shapes : Array (Name × Array (Name �
   let (encB, decB) ← defHeaders ps
   let enc := mkIdent (← mkFreshUserName `encodeJson)
   let dec := mkIdent (← mkFreshUserName `decodeJson)
-  let pointer := mkIdent (← mkFreshUserName `pointer)
   let fields := mkIdent (← mkFreshUserName `fields)
   let tag := mkIdent (← mkFreshUserName `tag)
   let failures := mkIdent (← mkFreshUserName `failures)
   let x := mkIdent (← mkFreshUserName `x)
-  let pieces ← shapes.mapM fun (c, args) => taggedCtor declName ps enc dec pointer fields c args
+  let pieces ← shapes.mapM fun (c, args) => taggedCtor declName ps enc dec fields c args
   let expected := quote s!"expected one of {", ".intercalate (pieces.toList.map (·.decode.1))}"
-  let unknown ← `(Except.error #[⟨$pointer ++ ["kind"], $expected⟩])
+  let unknown ← `(Except.error ((_root_.Json.DecodeError.custom $expected).under (.field "kind")))
   let chain ←
     pieces.foldrM (init := unknown) fun p rest =>
         `(if $tag == $(quote p.decode.1) then $(p.decode.2) else $rest)
-  let missing := quote "expected an object"
-  return #[
-    ← `(def $enc $encB:bracketedBinder* : $ty → _root_.Json
-        $(pieces.map (·.encAlt)):matchAlt*),
-    ← `(def $dec $decB:bracketedBinder* ($pointer : List String) :
-          _root_.Json → Except (Array Espal.DecodeError) $ty
-        | .obj $fields =>
-          match Espal.tagOf $pointer $fields with
-          | .ok $tag => $chain
-          | .error $failures => .error $failures
-        | _ => .error #[⟨$pointer, $missing⟩])] ++
-    (← instanceCmds ps T enc (← `(⟨$dec⟩))
-        (← `(⟨fun $pointer $x => match $x:ident with $(pieces.map (·.proofAlt)):matchAlt*⟩))
-        (← `(⟨fun $x => by cases $x:ident <;> nofun⟩)))
+  let missing := quote "an object"
+  return #[←
+          `(
+def $enc $encB:bracketedBinder* : $ty → _root_.Json
+$(pieces.map (·.encAlt)):matchAlt*),
+        ←
+          `(
+def $dec $decB:bracketedBinder* : _root_.Json → Except _root_.Json.DecodeError $ty
+| .obj $fields =>
+  match Espal.tagOf $fields with
+  | .ok $tag => $chain
+  | .error $failures => .error $failures
+| _ => .error (.wrongType $missing))] ++
+      (←
+        instanceCmds ps T enc (← `($dec))
+            (←
+              `(fun $x =>
+                  match $x:ident with
+                  $(pieces.map (·.proofAlt)):matchAlt*))
+            (← `(⟨fun $x => by cases $x:ident <;> nofun⟩)))
 
 /-- A structure, or one constructor, as a recursive codec sees it. -/
 structure RecShape where
@@ -667,25 +676,25 @@ meta def recEncodeStep (enc : Ident) (acc : Term) (key : String) (optional : Boo
           $enc i.1))
 
 /-- How a recursive decoder reads one data field, with one less count for the type itself. -/
-meta def recReadField (dec n pointer fields : Ident) (key : String) (optional : Bool)
-    (kind : FieldKind) (type : Term) : TermElabM Term := do
+meta def recReadField (dec n fields : Ident) (key : String) (optional : Bool) (kind : FieldKind)
+    (type : Term) : TermElabM Term := do
   let lookup ← `(_root_.Json.findLast? $fields $(quote key))
-  let here ← `($pointer ++ [$(quote key)])
+  let k := quote key
   let read ←
     match kind with
     | .plain =>
-      return ← readField pointer fields key optional type
+      return ← readField fields key optional type
     | .direct =>
-      `(Espal.requiredWith ($dec $n) $here $lookup)
+      `(Espal.requiredWith ($dec $n) $k $lookup)
     | .array =>
-      `(Espal.requiredWith (Espal.arrayWith ($dec $n)) $here $lookup)
+      `(Espal.requiredWith (_root_.Json.arrayOf? ($dec $n)) $k $lookup)
     | .list =>
-      `(Espal.requiredWith (Espal.listWith ($dec $n)) $here $lookup)
+      `(Espal.requiredWith (_root_.Json.listOf? ($dec $n)) $k $lookup)
     | .option =>
-      `(Espal.requiredWith (Espal.optionWith ($dec $n)) $here $lookup)
+      `(Espal.requiredWith (_root_.Json.optionOf? ($dec $n)) $k $lookup)
     | .optional =>
-      `(Espal.optionalWith ($dec $n) $here $lookup)
-  `(($read : Except (Array Espal.DecodeError) $type))
+      `(Espal.optionalWith ($dec $n) $k $lookup)
+  `(($read : Except _root_.Json.DecodeError $type))
 
 /--
 The round-trip fact for one recursive field, from the count one level down, and the simp lemma
@@ -702,42 +711,41 @@ meta def recFact (decEnc dec enc encNN n h : Ident) (key : String) (kind : Field
     return some
         (←
             `(tactic|
-                have $hv:ident := fun q =>
-                  $decEnc $n $a q (Espal.depth_lt_of_field (k := $k) $h (by simp))),
+                have $hv:ident := $decEnc $n $a (Espal.depth_lt_of_field (k := $k) $h (by simp))),
           ← `($hv))
   | .array =>
     return some
         (←
             `(tactic|
-                have $hv:ident : ∀ x ∈ $a, ∀ q, $dec $n q ($enc x) = .ok x := fun x hx q =>
-                  $decEnc $n x q
+                have $hv:ident : ∀ x ∈ $a, $dec $n ($enc x) = .ok x := fun x hx =>
+                  $decEnc $n x
                     (Espal.depth_lt_of_mem_array (Espal.depth_lt_of_field (k := $k) $h (by simp))
                       hx)),
-          ← `(Espal.arrayWith_map _ _ _ $hv))
+          ← `(_root_.Json.Derived.arrayOf?_map $hv))
   | .list =>
     return some
         (←
             `(tactic|
-                have $hv:ident : ∀ x ∈ $a, ∀ q, $dec $n q ($enc x) = .ok x := fun x hx q =>
-                  $decEnc $n x q
+                have $hv:ident : ∀ x ∈ $a, $dec $n ($enc x) = .ok x := fun x hx =>
+                  $decEnc $n x
                     (Espal.depth_lt_of_mem_list (Espal.depth_lt_of_field (k := $k) $h (by simp))
                       hx)),
-          ← `(Espal.listWith_map _ _ _ $hv))
+          ← `(_root_.Json.Derived.listOf?_map $hv))
   | .option =>
     return some
         (←
             `(tactic|
-                have $hv:ident : ∀ x, $a = some x → ∀ q, $dec $n q ($enc x) = .ok x := fun x hx q =>
-                  $decEnc $n x q
+                have $hv:ident : ∀ x, $a = some x → $dec $n ($enc x) = .ok x := fun x hx =>
+                  $decEnc $n x
                     (Espal.depth_lt_of_eq_some (Espal.depth_lt_of_field (k := $k) $h (by simp))
                       hx)),
-          ← `(Espal.optionWith_map _ _ _ $hv $encNN))
+          ← `(Espal.optionOf?_map _ _ _ $hv $encNN))
   | .optional =>
     return some
         (←
             `(tactic|
-                have $hv:ident : ∀ x, $a = some x → ∀ q, $dec $n q ($enc x) = .ok x := fun x hx q =>
-                  $decEnc $n x q (Espal.depth_lt_of_field (k := $k) $h (by simp [hx]))),
+                have $hv:ident : ∀ x, $a = some x → $dec $n ($enc x) = .ok x := fun x hx =>
+                  $decEnc $n x (Espal.depth_lt_of_field (k := $k) $h (by simp [hx]))),
           ← `(Espal.optionalWith_map _ _ _ $hv $encNN))
 
 /--
@@ -755,7 +763,7 @@ structure RecPieces where
 open TSyntax.Compat in
 /-- What one shape adds to a recursive codec. -/
 meta def recPieces (declName : Name) (ps : Params) (ty : Term)
-    (enc dec decEnc encNN pointer fields n p h : Ident) (tagged : Bool) (shape : RecShape) :
+    (enc dec decEnc encNN fields n h : Ident) (tagged : Bool) (shape : RecShape) :
     TermElabM RecPieces := do
   let holes ← ps.idents.mapM fun _ => `(_)
   let paramIdents := ps.idents
@@ -798,7 +806,7 @@ meta def recPieces (declName : Name) (ps : Params) (ty : Term)
       encPats := encPats.push a
       obj ← recEncodeStep enc obj key optional kind a
       keys := keys.push key
-      reads := reads.push (← recReadField dec n pointer fields key optional kind
+      reads := reads.push (← recReadField dec n fields key optional kind
         (← argType name i #[]))
       vars := vars.push v
       if let some (fact, lemma) := (← recFact decEnc dec enc encNN n h key kind a) then
@@ -817,8 +825,8 @@ meta def recPieces (declName : Name) (ps : Params) (ty : Term)
   return {
     encAlt := ← `(Lean.Parser.Term.matchAltExpr| | $(← build encPats true) => _root_.Json.obj $obj)
     proofAlt := ← `(Lean.Parser.Term.matchAltExpr|
-      | $n + 1, $pattern, $p, $h => by $[$tactics]*)
-    decode := (s, ← decodeObject pointer fields keys reads vars checks.toList value) }
+      | $n + 1, $pattern, $h => by $[$tactics]*)
+    decode := (s, ← decodeObject fields keys reads vars checks.toList value) }
 
 open TSyntax.Compat in
 /--
@@ -830,57 +838,55 @@ meta def recursiveCommands (declName : Name) (ps : Params) (tagged : Bool)
   let T := mkCIdent declName
   let ty ← ps.applied T
   let (encB, decB) ← defHeaders ps
-  let lawB ← ps.binders #[``Json.ToJson, ``JsonDecode, ``LawfulDecode] true
+  let lawB ←
+    ps.binders #[``Json.ToJson, ``Json.FromJson, ``Json.LawfulJson, ``Espal.TotalJson] true
   let enc := mkIdent (← mkFreshUserName `encodeJson)
   let dec := mkIdent (← mkFreshUserName `decodeJson)
   let decEnc := mkIdent (← mkFreshUserName `decodeJson_encodeJson)
   let encNN := mkIdent (← mkFreshUserName `encodeJson_ne_null)
-  let pointer := mkIdent (← mkFreshUserName `pointer)
   let fields := mkIdent (← mkFreshUserName `fields)
   let tag := mkIdent (← mkFreshUserName `tag)
   let failures := mkIdent (← mkFreshUserName `failures)
   let n := mkIdent (← mkFreshUserName `n)
-  let p := mkIdent (← mkFreshUserName `p)
   let h := mkIdent (← mkFreshUserName `h)
   let j := mkIdent (← mkFreshUserName `j)
   let x := mkIdent (← mkFreshUserName `x)
-  let pieces ← shapes.mapM (recPieces declName ps ty enc dec decEnc encNN pointer fields n p h tagged)
+  let pieces ← shapes.mapM (recPieces declName ps ty enc dec decEnc encNN fields n h tagged)
   let body ←
     if tagged then do
       let expected := quote s!"expected one of {", ".intercalate (pieces.toList.map (·.decode.1))}"
-      let unknown ← `(Except.error #[⟨$pointer ++ ["kind"], $expected⟩])
+      let unknown ← `(Except.error ((_root_.Json.DecodeError.custom $expected).under (.field "kind")))
       let chain ←
         pieces.foldrM (init := unknown) fun piece rest =>
             `(if $tag == $(quote piece.decode.1) then $(piece.decode.2) else $rest)
-      `(match Espal.tagOf $pointer $fields with
+      `(match Espal.tagOf $fields with
         | .ok $tag => $chain
         | .error $failures => .error $failures)
     else
       match pieces[0]? with
       | some piece => pure piece.decode.2
       | none => refuse declName "a structure has one shape"
-  let missing := quote "expected an object"
+  let missing := quote "an object"
   let deep := quote "nested too deeply"
   return #[
     ← `(def $enc $encB:bracketedBinder* : $ty → _root_.Json
         $(pieces.map (·.encAlt)):matchAlt*),
-    ← `(def $dec $decB:bracketedBinder* :
-          Nat → List String → _root_.Json → Except (Array Espal.DecodeError) $ty
-        | 0, $pointer, _ => .error #[⟨$pointer, $deep⟩]
-        | $n + 1, $pointer, .obj $fields => $body
-        | _ + 1, $pointer, _ => .error #[⟨$pointer, $missing⟩]),
+    ← `(def $dec $decB:bracketedBinder* : Nat → _root_.Json → Except _root_.Json.DecodeError $ty
+        | 0, _ => .error (.custom $deep)
+        | $n + 1, .obj $fields => $body
+        | _ + 1, _ => .error (.wrongType $missing)),
     ← `(theorem $encNN $encB:bracketedBinder* ($x : $ty) : $enc $x ≠ _root_.Json.null := by
         unfold $enc:ident
         split <;> simp),
     ← `(set_option linter.unusedSimpArgs false in
         theorem $decEnc $lawB:bracketedBinder* :
-            ∀ (n : Nat) (x : $ty) (p : List String),
-              (_root_.Json.depth ($enc x)) < n → $dec n p ($enc x) = .ok x
-          | 0, _, _, $h => absurd $h (Nat.not_lt_zero _)
+            ∀ (n : Nat) (x : $ty),
+              (_root_.Json.depth ($enc x)) < n → $dec n ($enc x) = .ok x
+          | 0, _, $h => absurd $h (Nat.not_lt_zero _)
           $(pieces.map (·.proofAlt)):matchAlt*)] ++
     (← instanceCmds ps T enc
-        (← `(⟨fun $pointer $j => $dec (_root_.Json.depth $j + 1) $pointer $j⟩))
-        (← `(⟨fun $pointer $x => $decEnc _ $x $pointer (Nat.lt_succ_self _)⟩))
+        (← `(fun $j => $dec (_root_.Json.depth $j + 1) $j))
+        (← `(fun $x => $decEnc _ $x (Nat.lt_succ_self _)))
         (← `(⟨$encNN⟩)))
 
 /-- The commands for the derived codec, in the order they run. -/
@@ -933,11 +939,11 @@ meta def mkCommands (declName : Name) : TermElabM (Array Command) := do
 
 /-- Stops the derivation of a decoder with a reason. -/
 meta def refuseDecode {α : Type} (declName : Name) (reason : MessageData) : MetaM α :=
-  throwError m!"cannot derive JsonDecode for {.ofConstName declName}: {reason}"
+  throwError m!"cannot derive FromJson for {.ofConstName declName}: {reason}"
 
 open TSyntax.Compat in
 /--
-The commands for `deriving JsonDecode`, which writes a structure's decoder and no encoder. It is
+The commands for `deriving FromJson`, which writes a structure's decoder and no encoder. It is
 for a request body that holds a value with no encoder, such as a `Secret`.
 -/
 meta def decodeCommands (declName : Name) : TermElabM (Array Command) := do
@@ -960,37 +966,35 @@ meta def decodeCommands (declName : Name) : TermElabM (Array Command) := do
         checkKeys declName #[] typed
         for (f, fieldType) in typed do
           let inner ← codecType declName f fieldType
-          unless ← hasInstance ``JsonDecode inner do
+          unless ← hasInstance ``Json.FromJson inner do
             refuseDecode declName
-                m!"the field {f} has type {inner}, which has no {.ofConstName ``JsonDecode} instance"
+                m!"the field {f} has type {inner}, which has no {.ofConstName ``Json.FromJson} instance"
   let ps : Params := { idents := #[], codecs := #[] }
   let T := mkCIdent declName
   let ty ← ps.applied T
   let dec := mkIdent (← mkFreshUserName `decodeJson)
-  let pointer := mkIdent (← mkFreshUserName `pointer)
   let fields := mkIdent (← mkFreshUserName `fields)
   let keyed ← data.mapM fun f => return (f, ← fieldKey declName f)
   let vars ← data.mapM fun f => return mkIdent (← mkFreshUserName f)
   let hyps ← proofs.mapM fun f => return mkIdent (← mkFreshUserName f)
   let reads ←
     keyed.mapM fun (f, key, optional) => do
-        readField pointer fields key optional (← `(espal_json_field_type% $ty $(mkIdent f)))
+        readField fields key optional (← `(espal_json_field_type% $ty $(mkIdent f)))
   let props ← proofs.mapM fun f => `(espal_json_field_type% $ty $(mkIdent f) $vars*)
   let names := (data ++ proofs).map mkIdent
   let values := vars ++ hyps
   let value ← `({ $[$names:ident := $values],* })
   let body ←
-    decodeObject pointer fields (keyed.map (·.2.1)) reads vars (proofs.zip (hyps.zip props)).toList
+    decodeObject fields (keyed.map (·.2.1)) reads vars (proofs.zip (hyps.zip props)).toList
       value
-  let missing := quote "expected an object"
+  let missing := quote "an object"
   return #[
-    ← `(def $dec ($pointer : List String) :
-          _root_.Json → Except (Array Espal.DecodeError) $ty
+    ← `(def $dec : _root_.Json → Except _root_.Json.DecodeError $ty
         | .obj $fields => $body
-        | _ => .error #[⟨$pointer, $missing⟩]),
-    ← `(instance : Espal.JsonDecode $ty := ⟨$dec⟩)]
+        | _ => .error (.wrongType $missing)),
+    ← `(instance : _root_.Json.FromJson $ty := ⟨$dec⟩)]
 
-/-- Handles `deriving JsonDecode` for one type. -/
+/-- Handles `deriving FromJson` for one type. -/
 meta def decodeHandler (declNames : Array Name) : CommandElabM Bool := do
   let #[declName] := declNames | return false
   (← liftTermElabM <| decodeCommands declName).forM elabCommand
@@ -1006,6 +1010,6 @@ meta initialize
   registerDerivingHandler ``_root_.Json jsonHandler
 
 meta initialize
-  registerDerivingHandler ``Espal.JsonDecode decodeHandler
+  registerDerivingHandler ``_root_.Json.FromJson decodeHandler
 
 end Espal.Deriving

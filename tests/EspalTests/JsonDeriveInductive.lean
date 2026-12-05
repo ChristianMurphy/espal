@@ -19,9 +19,9 @@ namespace DeriveInductive
 
 /-- The message from decoding `j` as `α`, or "ok". -/
 def outcome (α : Type) [FromJson α] (j : Json) : String :=
-  match (fromJson? j : Except String α) with
+  match (fromJson? j : Except DecodeError α) with
   | .ok _ => "ok"
-  | .error e => e
+  | .error e => toString e
 
 inductive Colour where
   | red
@@ -73,7 +73,7 @@ only `kind` otherwise. Proofs stay out of the object. -/
 
 #guard
   outcome Shape (mkObj [("kind", "rect"), ("w", 1), ("h", 2), ("x", 0)]) ==
-    "fails the check wide; /x: unknown key"
+    "fails the check wide; /x: unexpected"
 
 #guard
   outcome Holder

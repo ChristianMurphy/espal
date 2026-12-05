@@ -76,7 +76,7 @@ def answer (method : Std.Http.Method) (path : List String) (body : String)
       (422, "application/problem+json",
         "{\"type\":\"/problems/validation\",\"title\":\"The request body failed validation\",\
           \"status\":422,\"errors\":[{\"pointer\":\"#/name\",\"detail\":\"expected a string\"},\
-          {\"pointer\":\"#/x\",\"detail\":\"unknown key\"}]}")
+          {\"pointer\":\"#/x\",\"detail\":\"unexpected\"}]}")
 
 #guard (answer .post ["users"] "{\"name\":\"Bo\",\"age\":9}").map (·.1) == some 422
 
