@@ -478,8 +478,28 @@ def checks (pool : Pool) : IO Unit := do
   let some globex := Tenant.ofString? "globex"
     | throw (IO.userError "a tenant with a name should be accepted")
   check "the empty text should name no tenant" (Tenant.ofString? "").isNone
+  -- Postgres skips every policy for a superuser and for a role with `bypassrls`. Such a role
+  -- runs the tenant's requests as a plain role instead.
+  let exempt ←
+    read ⟨"select rolsuper or rolbypassrls from pg_roles where rolname = current_user", #[]⟩
+  let conninfo ←
+    if exempt == #[#[some "t"]] then
+      do
+        discard <|
+            run
+              ⟨"do $$ begin if not exists (select from pg_roles where rolname = \
+              'espal_test_tenant') then create role espal_test_tenant; end if; end $$",
+                #[]⟩
+        discard <|
+            run
+              ⟨"grant select, insert, update on espal_test_tenants, espal_idempotency_keys \
+              to espal_test_tenant",
+                #[]⟩
+        pure (Secret.wrap (pool.conninfo.reveal ++ " options='-c role=espal_test_tenant'"))
+    else
+      pure pool.conninfo
   -- One connection of each kind, so every request below shares its session with the others.
-  let shared ← Pool.connect pool.conninfo (size := 1)
+  let shared ← Pool.connect conninfo (size := 1)
   let forAcme := shared.database (some acme)
   let forGlobex := shared.database (some globex)
   let unscoped := shared.database
@@ -549,8 +569,10 @@ def checks (pool : Pool) : IO Unit := do
   if let .error error := isolated then
     throw (IO.userError s!"the tenant check failed: {error}")
   let rows ← read ⟨"select count(*) from espal_test_tenants", #[]⟩
-  check s!"the test's own session has no tenant and should see no rows, got {repr rows}"
-      (rows == #[#[some "0"]])
+  -- The test's own session has no tenant, so a policy shows it no rows unless its role is exempt.
+  let visible := if exempt == #[#[some "t"]] then "4" else "0"
+  check s!"the test's own session should count {visible} rows, got {repr rows}"
+      (rows == #[#[some visible]])
   discard <| run ⟨"drop table espal_test_tenants", #[]⟩
   -- An update that states the version it read wins against the others that read the same one.
   discard <| run ⟨"drop table if exists espal_test_versions", #[]⟩

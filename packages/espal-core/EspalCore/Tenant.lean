@@ -24,6 +24,10 @@ The setting lasts for one transaction. Requests share a session, so a setting th
 would apply one request's tenant to another's statements. After a transaction, Postgres reads
 the setting as the empty text, which is why a `Tenant` is never empty. A request with no tenant
 sends no setting, and the policy shows it no rows.
+
+Postgres skips every policy for a superuser and for a role with `bypassrls`. It also skips them
+for the table's owner unless the table has `force row level security`. Connect as a role that
+is none of these.
 -/
 
 @[expose] public section

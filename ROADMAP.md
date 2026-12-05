@@ -214,7 +214,7 @@ The guarantee breaks in these cases:
 - A background job runs without a scope.
 - A pooled connection keeps the previous request's tenant setting. SQL Server needs its own reset rule.
 
-On Postgres, `Pool.database` takes a `Tenant`. Every `query`, `statement`, `atomically` and `once` then runs in a transaction that begins with `Tenant.statement`, which sets `espal.tenant` for that transaction alone. Requests share a pipelined session, so a setting that lasted longer would apply one request's tenant to another's statements. A request with no tenant sends no setting, and a policy shows it no rows. A `Tenant` is never empty, since Postgres reads the setting as the empty text after a transaction.
+On Postgres, `Pool.database` takes a `Tenant`. Every `query`, `statement`, `atomically` and `once` then runs in a transaction that begins with `Tenant.statement`, which sets `espal.tenant` for that transaction alone. Requests share a pipelined session, so a setting that lasted longer would apply one request's tenant to another's statements. A request with no tenant sends no setting, and a policy shows it no rows. A `Tenant` is never empty, since Postgres reads the setting as the empty text after a transaction. Postgres skips every policy for a superuser and for a role with `bypassrls`, so the app connects as a role with neither.
 
 `lake exe postgres-test` checks this against a table with a policy. Two tenants each see their own rows through all four operations, also when forty of their requests interleave on one session. A forged insert is refused, and a request with no tenant sees no rows on a session that just ran for a tenant. No theorem covers this layer.
 
