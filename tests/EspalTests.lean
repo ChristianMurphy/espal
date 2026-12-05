@@ -5,6 +5,7 @@ import EspalTests.ApiBody
 import EspalTests.ApiCreated
 import EspalTests.ApiEffects
 import EspalTests.ApiErrors
+import EspalTests.ApiKey
 import EspalTests.ApiMethod
 import EspalTests.ApiQuery
 import EspalTests.Atomically

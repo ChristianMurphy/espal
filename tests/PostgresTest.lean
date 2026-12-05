@@ -53,15 +53,26 @@ def sneakyDelete (_ : Public) : Handler Text := do
   let _ ← query ⟨"delete from espal_test_items", #[]⟩
   return "deleted"
 
+@[budget 2]
+def addOnce (_ : Public) (name : String) (key : IdempotencyKey) : Handler Text := do
+  match ← once key [⟨"insert into espal_test_keys values ($1, 1)", #[name]⟩] with
+  | .ok (.fresh _) =>
+    return "added"
+  | .ok .repeated =>
+    return "repeated"
+  | .error _ =>
+    return "refused"
+
 api Items where
+  POST "/once/:name" => addOnce
   GET "/items" => listItems
   POST "/items/:name" => addItem
   GET "/sneaky" => sneakyDelete
 
 /-- The status and body of `Items`' answer to a request, served with `database`. -/
-def request (database : Database) (method : Std.Http.Method) (path : List String) :
-    IO (Option (UInt16 × String)) := do
-  match Items.reply? method path [] none .empty with
+def request (database : Database) (method : Std.Http.Method) (path : List String)
+    (keys : List String := []) : IO (Option (UInt16 × String)) := do
+  match Items.reply? method path [] {} .empty with
   | none =>
     return none
   | some _ =>
@@ -69,7 +80,7 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
     | some (_, endpoint) =>
       match endpoint with
       | .noBody run =>
-        match ← (Async.block ((run []).run database)).toBaseIO with
+        match ← (Async.block ((run [] { idempotencyKeys := keys }).run database)).toBaseIO with
         | .ok reply =>
           return some (reply.status, (String.fromUTF8? reply.body).getD "")
         | .error _ =>
@@ -420,6 +431,21 @@ def checks (pool : Pool) : IO Unit := do
       (fresh == 1 && repeated == 19)
   let rows ← read ⟨"select count(*) from espal_test_keys where key = 'raced'", #[]⟩
   check s!"the raced write should be in effect once, got {repr rows}" (rows == #[#[some "1"]])
+  -- A handler that takes its key from the header writes once for two requests with one key.
+  let sent ← request database .post ["once", "header"] ["attempt-4"]
+  check s!"a request with a new key should write, got {repr sent}" (sent == some (200, "added"))
+  let resent ← request database .post ["once", "header"] ["attempt-4"]
+  check s!"a retry with the same header should be a repeat, got {repr resent}"
+      (resent == some (200, "repeated"))
+  let rows ← read ⟨"select count(*) from espal_test_keys where key = 'header'", #[]⟩
+  check s!"the write under a header key should be in effect once, got {repr rows}"
+      (rows == #[#[some "1"]])
+  let stored ← read ⟨"select scope from espal_idempotency_keys where key = 'attempt-4'", #[]⟩
+  check s!"the key's scope should be the row's method and path, got {repr stored}"
+      (stored == #[#[some "POST /once/:name"]])
+  let bare ← request database .post ["once", "bare"]
+  check s!"a request without the header should get 400, got {repr (bare.map (·.1))}"
+      ((bare.map (·.1)) == some 400)
   discard <| run ⟨"drop table espal_idempotency_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_orders", #[]⟩
   discard <| run ⟨"drop table espal_test_keys", #[]⟩

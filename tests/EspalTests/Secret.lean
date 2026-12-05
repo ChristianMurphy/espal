@@ -106,8 +106,8 @@ api Auth where
   POST "/sign-in" => signIn
 
 def post (body : String) : Option (UInt16 × String) :=
-  (Auth.reply? .post ["sign-in"] [] (some "application/json") body.toUTF8).map fun r =>
-    (r.status, (String.fromUTF8? r.body).getD "")
+  (Auth.reply? .post ["sign-in"] [] { contentType := some "application/json" } body.toUTF8).map
+    fun r => (r.status, (String.fromUTF8? r.body).getD "")
 
 #guard post "{\"name\":\"ada\",\"password\":\"hunter2\"}" == some (200, "hello ada")
 

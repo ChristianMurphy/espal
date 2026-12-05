@@ -496,7 +496,7 @@ api LoopingTight where
 /-! An oversized body fails its proof field, so the handler never runs. -/
 
 #guard
-  (Looping.reply? .post ["batch"] [] (some "application/json")
+  (Looping.reply? .post ["batch"] [] { contentType := some "application/json" }
           ("{\"ids\":[" ++ ",".intercalate (List.replicate 101 "1") ++ "]}").toUTF8).map
       (·.status) ==
     some 422

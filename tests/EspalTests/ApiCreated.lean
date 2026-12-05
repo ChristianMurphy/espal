@@ -45,7 +45,7 @@ api Users where
 
 /-- The status, `Location` header and text that `POST path` answers the JSON `body` with. -/
 def post (path : List String) (body : String) : Option (UInt16 × Option String × String) := do
-  let reply ← Users.reply? .post path [] (some "application/json") body.toUTF8
+  let reply ← Users.reply? .post path [] { contentType := some "application/json" } body.toUTF8
   return (reply.status, (reply.headers.find? (·.1 == "location")).map (·.2),
       ← String.fromUTF8? reply.body)
 
@@ -57,7 +57,7 @@ def post (path : List String) (body : String) : Option (UInt16 × Option String 
 
 #guard
   ((matchTable Users.routes .post ["users"]).map fun (_, endpoint) =>
-      (endpoint.reply [] (some "application/json")
+      (endpoint.reply [] { contentType := some "application/json" }
           "{\"name\":\"Ada\"}".toUTF8).value.contentType) ==
     some "application/json"
 
@@ -71,9 +71,9 @@ def post (path : List String) (body : String) : Option (UInt16 × Option String 
 
 example :
     (matchTable Users.routes .get (linkTo showUser 7 (some "a b")).path).map
-        (fun m => m.2.reply (linkTo showUser 7 (some "a b")).query none .empty) =
+        (fun m => m.2.reply (linkTo showUser 7 (some "a b")).query {} .empty) =
       some (ToAnswer.answer (showUser {} 7 (some "a b"))) :=
-  Users.linkTo_showUser 7 (some "a b") none .empty
+  Users.linkTo_showUser 7 (some "a b") {} .empty
 
 /-! A handler with a link argument has its own `linkTo`, without that argument. -/
 

@@ -72,18 +72,24 @@ def respond (database : Database) (program : Eff Reply) : ContextAsync (Response
         Async Reply)
   reply.toResponse
 
+/-- The parts of `request`'s headers that an endpoint reads. -/
+def requestHead (request : Request Body.Stream) : Head :=
+  let headers := request.line.headers
+  { contentType := (headers.get? .contentType).map (·.value)
+    idempotencyKeys := ((headers.getAll? (.mk "idempotency-key")).getD #[]).toList.map (·.value) }
+
 /-- The response of `endpoint` to `request`. A route that takes a body reads at most `maxBody`
 bytes of it. -/
 def Endpoint.answer (endpoint : Endpoint) (maxBody : Nat) (database : Database)
     (request : Request Body.Stream) : ContextAsync (Response Body.Any) :=
-  let contentType := (request.line.headers.get? .contentType).map (·.value)
-  match endpoint.refusal? contentType, endpoint with
+  let head := requestHead request
+  match endpoint.refusal? head.contentType, endpoint with
   | some refusal, _ => refusal.toResponse
-  | none, .noBody run => respond database (run (requestQuery request))
+  | none, .noBody run => respond database (run (requestQuery request) head)
   | none, .withBody _ run => do
     match ← Engine.stdRead request.body maxBody with
     | .ok bytes =>
-      respond database (run (requestQuery request) bytes)
+      respond database (run (requestQuery request) head bytes)
     | .tooLarge =>
       Reply.tooLarge.toResponse
 
