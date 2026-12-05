@@ -11,7 +11,8 @@ its captures, its query parameters and its body. Any other request gets `404 Not
 its problem, and a body over the limit gets `413`. A handler's statements go to the database
 function the server was given, and a failing run gets `500`. A known path under another method gets `405`,
 and a body that doesn't declare JSON gets `415`. An `Idempotency-Key` header reaches a handler that takes a key, whatever
-the letter case of its name, and a request with no such header or with two gets `400`.
+the letter case of its name, and a request with no such header or with two gets `400`. `If-Match` lines reach a handler that takes an `IfMatch`
+as one list, and a request without the header gets `428`.
 -/
 
 open Espal Routing Std Async Http
@@ -44,7 +45,11 @@ def userCount (_ : Public) : Handler Text := do
 def keyed (_ : Public) (key : IdempotencyKey) : Text :=
   s!"{key.scope} {key.key}"
 
+def guarded (_ : Public) (allowed : IfMatch) : Text :=
+  allowed.param
+
 api Bench where
+  POST "/guarded" => guarded
   POST "/keyed" => keyed
   GET "/count" => userCount
   GET "/clock" => clock
@@ -210,9 +215,9 @@ the request gets `500` with no detail about the cause. -/
     check s!"GET /count with no database should get 500, got {repr (status, text)}"
         (status == .internalServerError && (text.splitOn "/problems/internal").length == 2)
 
-/-- What a `POST` to `/keyed` with the `headers` is answered with. -/
-def postKeyed (headers : List (String × String)) : IO (Status × String) := do
-  let uri ← parseTarget "/keyed"
+/-- What a `POST` to `target` with the `headers` is answered with. -/
+def postWith (target : String) (headers : List (String × String)) : IO (Status × String) := do
+  let uri ← parseTarget target
   let body ← Async.block Body.empty
   let builder :=
     headers.foldl (init := Request.post uri) fun builder (name, value) =>
@@ -225,10 +230,24 @@ def postKeyed (headers : List (String × String)) : IO (Status × String) := do
       [([("idempotency-key", "k1")], Status.ok, "POST /keyed k1"),
         ([("Idempotency-Key", "\"k1\"")], .ok, "POST /keyed \"k1\""),
         ([("idempotency-key", "a, b")], .ok, "POST /keyed a, b")] do
-      let result ← postKeyed headers
+      let result ← postWith "/keyed" headers
       check s!"{repr headers} should get {repr (status, text)}, got {repr result}"
           (result == (status, text))
     for headers in [[], [("idempotency-key", "a"), ("idempotency-key", "b")]] do
-      let (status, text) ← postKeyed headers
+      let (status, text) ← postWith "/keyed" headers
       check s!"{repr headers} should get 400 for the header, got {repr (status, text)}"
           (status == .badRequest && text.startsWith "{\"type\":\"/problems/header\"")
+
+#eval
+  show IO Unit from do
+    for (headers, status, text) in
+      [([("if-match", "\"3\"")], Status.ok, "{3}"), ([("If-Match", "*")], .ok, "*"),
+        ([("if-match", "\"1\", W/\"2\""), ("if-match", "\"4\"")], .ok, "{1,4}")] do
+      let result ← postWith "/guarded" headers
+      check s!"{repr headers} should get {repr (status, text)}, got {repr result}"
+          (result == (status, text))
+    let (status, _) ← postWith "/guarded" []
+    check s!"a request without If-Match should get 428, got {repr status}"
+        (status == .preconditionRequired)
+    let (status, _) ← postWith "/guarded" [("if-match", "nonsense")]
+    check s!"a malformed If-Match should get 400, got {repr status}" (status == .badRequest)

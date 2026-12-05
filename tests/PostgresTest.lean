@@ -63,7 +63,22 @@ def addOnce (_ : Public) (name : String) (key : IdempotencyKey) : Handler Text :
   | .error _ =>
     return "refused"
 
+@[budget 1]
+def bump (_ : Public) (name : String) (allowed : IfMatch) :
+    Fails PreconditionFailed (Tagged Text) := do
+  let rows ←
+    statement
+        ⟨"update espal_test_versions set version = version + 1 where name = $1 and \
+          ($2 = '*' or version = any(nullif($2, '*')::bigint[])) returning version",
+          #[name, allowed.param]⟩
+  match (rows[0]? >>= (·[0]?)).join.bind natOfDigits? with
+  | some version =>
+    return ⟨⟨version⟩, "bumped"⟩
+  | none =>
+    throw {}
+
 api Items where
+  PUT "/versions/:name" => bump
   POST "/once/:name" => addOnce
   GET "/items" => listItems
   POST "/items/:name" => addItem
@@ -71,7 +86,7 @@ api Items where
 
 /-- The status and body of `Items`' answer to a request, served with `database`. -/
 def request (database : Database) (method : Std.Http.Method) (path : List String)
-    (keys : List String := []) : IO (Option (UInt16 × String)) := do
+    (keys : List String := []) (ifMatch : List String := []) : IO (Option (UInt16 × String)) := do
   match Items.reply? method path [] {} .empty with
   | none =>
     return none
@@ -80,7 +95,8 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
     | some (_, endpoint) =>
       match endpoint with
       | .noBody run =>
-        match ← (Async.block ((run [] { idempotencyKeys := keys }).run database)).toBaseIO with
+        match
+          ← (Async.block ((run [] { idempotencyKeys := keys, ifMatch }).run database)).toBaseIO with
         | .ok reply =>
           return some (reply.status, (String.fromUTF8? reply.body).getD "")
         | .error _ =>
@@ -446,6 +462,47 @@ def checks (pool : Pool) : IO Unit := do
   let bare ← request database .post ["once", "bare"]
   check s!"a request without the header should get 400, got {repr (bare.map (·.1))}"
       ((bare.map (·.1)) == some 400)
+  -- An update that states the version it read wins against the others that read the same one.
+  discard <| run ⟨"drop table if exists espal_test_versions", #[]⟩
+  discard <|
+      run ⟨"create table espal_test_versions (name text primary key, version bigint not null)", #[]⟩
+  discard <| run ⟨"insert into espal_test_versions values ('note', 1)", #[]⟩
+  let bumpers ←
+    (List.range 20).mapM fun _ =>
+        IO.asTask (request database .put ["versions", "note"] (ifMatch := ["\"1\""]))
+  let mut won := 0
+  let mut stale := 0
+  for task in bumpers do
+    match ← IO.ofExcept (← IO.wait task) with
+    | some (200, _) =>
+      won := won + 1
+    | some (412, _) =>
+      stale := stale + 1
+    | other =>
+      throw (IO.userError s!"a racing update got {repr other}")
+  check s!"one update should win and nineteen get 412, got {won} and {stale}"
+      (won == 1 && stale == 19)
+  let rows ← read ⟨"select version from espal_test_versions where name = 'note'", #[]⟩
+  check s!"the row should be at version 2, got {repr rows}" (rows == #[#[some "2"]])
+  let listed ← request database .put ["versions", "note"] (ifMatch := ["\"1\", W/\"2\", \"2\""])
+  check s!"a list that holds the current version should win, got {repr listed}"
+      (listed == some (200, "bumped"))
+  let weak ← request database .put ["versions", "note"] (ifMatch := ["W/\"3\""])
+  check s!"a weak tag should allow nothing, got {repr weak}" ((weak.map (·.1)) == some 412)
+  let none' ← request database .put ["versions", "note"] (ifMatch := ["\"abc\""])
+  check s!"a tag that is no version should allow nothing, got {repr none'}"
+      ((none'.map (·.1)) == some 412)
+  let any ← request database .put ["versions", "note"] (ifMatch := ["*"])
+  check s!"`*` should allow the current version, got {repr any}" (any == some (200, "bumped"))
+  let missing ← request database .put ["versions", "absent"] (ifMatch := ["*"])
+  check s!"`*` on a missing row should get 412, got {repr missing}"
+      ((missing.map (·.1)) == some 412)
+  let bare ← request database .put ["versions", "note"]
+  check s!"an update without If-Match should get 428, got {repr bare}"
+      ((bare.map (·.1)) == some 428)
+  let rows ← read ⟨"select version from espal_test_versions where name = 'note'", #[]⟩
+  check s!"the row should be at version 4, got {repr rows}" (rows == #[#[some "4"]])
+  discard <| run ⟨"drop table espal_test_versions", #[]⟩
   discard <| run ⟨"drop table espal_idempotency_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_orders", #[]⟩
   discard <| run ⟨"drop table espal_test_keys", #[]⟩

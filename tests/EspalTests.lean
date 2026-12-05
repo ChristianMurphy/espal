@@ -10,6 +10,7 @@ import EspalTests.ApiMethod
 import EspalTests.ApiQuery
 import EspalTests.Atomically
 import EspalTests.Budget
+import EspalTests.ETag
 import EspalTests.Effect
 import EspalTests.HttpPath
 import EspalTests.Json

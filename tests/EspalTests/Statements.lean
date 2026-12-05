@@ -579,3 +579,66 @@ info: Espal.withKey_error (scope : String) (head : Espal.Head) (next : Espal.Ide
 /-- info: 'Espal.withKey_error' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.withKey_error
+
+/-- info: Espal.ETag.parse?_toString (tag : Espal.ETag) : Espal.ETag.parse? tag.toString = some tag -/
+#guard_msgs in
+#check Espal.ETag.parse?_toString
+
+/-- info: 'Espal.ETag.parse?_toString' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.ETag.parse?_toString
+
+/--
+info: Espal.ETag.toString_of_parse? (text : String) (tag : Espal.ETag) (h : Espal.ETag.parse? text = some tag) :
+  tag.toString = text
+-/
+#guard_msgs in
+#check Espal.ETag.toString_of_parse?
+
+/-- info: 'Espal.ETag.toString_of_parse?' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.ETag.toString_of_parse?
+
+/--
+info: Espal.IfMatch.parse?_toString (tag : Espal.ETag) :
+  Espal.IfMatch.parse? tag.toString = some (Espal.IfMatch.versions [tag.version])
+-/
+#guard_msgs in
+#check Espal.IfMatch.parse?_toString
+
+/-- info: 'Espal.IfMatch.parse?_toString' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.IfMatch.parse?_toString
+
+/--
+info: Espal.IfMatch.admits_versions (allowed : List Nat) (version : Nat) :
+  (Espal.IfMatch.versions allowed).admits version = allowed.contains version
+-/
+#guard_msgs in
+#check Espal.IfMatch.admits_versions
+
+/-- info: 'Espal.IfMatch.admits_versions' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Espal.IfMatch.admits_versions
+
+/--
+info: Espal.withIfMatch_ok (head : Espal.Head) (next : Espal.IfMatch → Espal.Eff Espal.Reply) (allowed : Espal.IfMatch)
+  (h : Espal.IfMatch.ofHeader head.ifMatch = Except.ok allowed) : Espal.withIfMatch head next = next allowed
+-/
+#guard_msgs in
+#check Espal.withIfMatch_ok
+
+/-- info: 'Espal.withIfMatch_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.withIfMatch_ok
+
+/--
+info: Espal.withIfMatch_error (head : Espal.Head) (next : Espal.IfMatch → Espal.Eff Espal.Reply) (reply : Espal.Reply)
+  (h : Espal.IfMatch.ofHeader head.ifMatch = Except.error reply) : Espal.withIfMatch head next = pure reply
+-/
+#guard_msgs in
+#check Espal.withIfMatch_error
+
+/-- info: 'Espal.withIfMatch_error' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.withIfMatch_error

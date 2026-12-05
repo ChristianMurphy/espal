@@ -178,7 +178,7 @@ info: ApiKeyTests.Shop.linkTo_pay (id : Nat) (tip : Option Nat) (head : Head) (b
   Option.map (fun m => m.snd.reply (linkTo pay id tip).query head bytes)
       (matchTable Shop.routes Std.Http.Method.post (linkTo pay id tip).path) =
     some
-      ((Endpoint.noBody fun x head =>
+      ((Endpoint.noBody fun query head =>
             withKey "POST /orders/:id/pay" head fun key => ToAnswer.answer (pay { } id key tip)).reply
         [] head bytes)
 -/
