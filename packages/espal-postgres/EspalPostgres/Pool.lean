@@ -66,7 +66,10 @@ def Pool.connection (pool : Pool) (slot : Slot) (readOnly : Bool) : IO Connectio
         if let some connection := (← get) then
           if ← connection.usable then
             return Except.ok connection
-        match ← (Connection.connect pool.conninfo.reveal readOnly pool.timeoutMs pool.maxPrepared).toBaseIO with
+        match
+          ←
+            (Connection.connect pool.conninfo.reveal readOnly pool.timeoutMs
+                  pool.maxPrepared).toBaseIO with
         | .ok connection =>
           set (some connection)
           return .ok connection

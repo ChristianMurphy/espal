@@ -208,27 +208,33 @@ def checks (pool : Pool) : IO Unit := do
           Async.block
               (single.database.query
                 ⟨"select count(*) from pg_prepared_statements where name like 'espal%'", #[]⟩) :
-        IO Rows).toBaseIO
+          IO Rows).toBaseIO
   -- A table that changes under a prepared statement costs one refused use, and no more.
   let changed ←
     (do
-          discard <| Async.block (single.database.statement ⟨"drop table if exists espal_test_plan", #[]⟩)
-          discard <| Async.block (single.database.statement ⟨"create table espal_test_plan (a int)", #[]⟩)
-          discard <| Async.block (single.database.statement ⟨"insert into espal_test_plan values (1)", #[]⟩)
+          discard <|
+              Async.block (single.database.statement ⟨"drop table if exists espal_test_plan", #[]⟩)
+          discard <|
+              Async.block (single.database.statement ⟨"create table espal_test_plan (a int)", #[]⟩)
+          discard <|
+              Async.block
+                (single.database.statement ⟨"insert into espal_test_plan values (1)", #[]⟩)
           let before ← Async.block (single.database.query ⟨"select * from espal_test_plan", #[]⟩)
           discard <|
               Async.block
-                (single.database.statement ⟨"alter table espal_test_plan add column b int default 2", #[]⟩)
+                (single.database.statement
+                  ⟨"alter table espal_test_plan add column b int default 2", #[]⟩)
           let refused ← failure? (single.database.query ⟨"select * from espal_test_plan", #[]⟩)
           let after ← Async.block (single.database.query ⟨"select * from espal_test_plan", #[]⟩)
           discard <| Async.block (single.database.statement ⟨"drop table espal_test_plan", #[]⟩)
-          return (before, refused, after) :
-        IO (Rows × Option String × Rows)).toBaseIO
+          return (before, refused, after) : IO (Rows × Option String × Rows)).toBaseIO
   single.close
   match prepared with
   | .ok rows =>
-    check s!"the session should hold four prepared statements, got {repr rows}" (rows == #[#[some "4"]])
-  | .error error => throw (IO.userError s!"the prepared statement check failed: {error}")
+    check s!"the session should hold four prepared statements, got {repr rows}"
+        (rows == #[#[some "4"]])
+  | .error error =>
+    throw (IO.userError s!"the prepared statement check failed: {error}")
   match changed with
   | .ok (before, refused, after) =>
     check s!"the first read should see one column, got {repr before}" (before == #[#[some "1"]])
@@ -236,8 +242,8 @@ def checks (pool : Pool) : IO Unit := do
         ((refused.map (mentions · "0A000")).getD false)
     check s!"the next read should see both columns, got {repr after}"
         (after == #[#[some "1", some "2"]])
-  | .error error => throw (IO.userError s!"the changed table check failed: {error}")
-
+  | .error error =>
+    throw (IO.userError s!"the changed table check failed: {error}")
   -- Past its limit a session parses a text on every use, and still answers.
   let small ← Pool.connect pool.conninfo (size := 1) (maxPrepared := 2)
   let capped ←
@@ -250,14 +256,14 @@ def checks (pool : Pool) : IO Unit := do
           Async.block
               (small.database.query
                 ⟨"select count(*) from pg_prepared_statements where name like 'espal%'", #[]⟩) :
-        IO Rows).toBaseIO
+          IO Rows).toBaseIO
   small.close
   match capped with
   | .ok rows =>
     check s!"a session limited to two should hold two prepared statements, got {repr rows}"
         (rows == #[#[some "2"]])
-  | .error error => throw (IO.userError s!"the limit check failed: {error}")
-
+  | .error error =>
+    throw (IO.userError s!"the limit check failed: {error}")
   -- A served table reads and writes through the pool.
   let added ← request database .post ["items", "served"]
   check s!"POST /items/served should add a row, got {repr added}" (added == some (200, "added 1"))

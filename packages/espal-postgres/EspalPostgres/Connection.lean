@@ -103,11 +103,15 @@ def Connection.read (connection : Connection) : BaseIO Unit := do
                 match answer with
                 | .error (state, _, first) =>
                   -- A later use may have prepared the text again, and that name stays.
-                  if stale pending.prepares first state && wire.names[pending.sql]? == some pending.name
-                  then wire.names.erase pending.sql
+                  if
+                      stale pending.prepares first state &&
+                        wire.names[pending.sql]? == some pending.name then
+                    wire.names.erase pending.sql
                   else wire.names
                 | .ok _ => wire.names
-              set { wire with waiting := rest, names }
+              set
+                  { wire with
+                    waiting := rest, names }
               return some pending
             | none =>
               return none
@@ -149,7 +153,9 @@ def Connection.ask (connection : Connection) (s : Statement) : Async Answer := d
           | none =>
             if wire.names.size < connection.maxPrepared then
               let name := s!"espal{wire.next}"
-              (name, true, { wire with names := wire.names.insert s.sql name, next := wire.next + 1 })
+              (name, true,
+                { wire with
+                  names := wire.names.insert s.sql name, next := wire.next + 1 })
             else ("", false, wire)
         set { wire with waiting := wire.waiting.enqueue ⟨promise, s.sql, name, prepares⟩ }
         (connection.raw.send s.sql name prepares s.params).toBaseIO
