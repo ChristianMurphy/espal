@@ -35,12 +35,13 @@ api Users where
 /-! Each kind of redirect answers its own status, with the link in `Location` and no body. -/
 
 #guard
-  (Users.reply? .post ["users"] [] (some "application/json") "{\"name\":\"Ada\"}".toUTF8).map
+  (Users.reply? .post ["users"] [] { contentType := some "application/json" }
+          "{\"name\":\"Ada\"}".toUTF8).map
       (fun r => (r.status, r.headers, r.body.size)) ==
     some (303, [("location", "/users/7")], 0)
 
 #guard
-  (Users.reply? .get ["people", "42"] [] none .empty).map (fun r => (r.status, r.headers)) ==
+  (Users.reply? .get ["people", "42"] [] {} .empty).map (fun r => (r.status, r.headers)) ==
     some (308, [("location", "/users/42")])
 
 #guard (toReply (Redirect.temporary ⟨["a b"], [("q", "x y")]⟩)).status == 307

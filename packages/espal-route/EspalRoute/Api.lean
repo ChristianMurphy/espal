@@ -27,7 +27,9 @@ api Bench where
 declares `Bench : Api Endpoint`, a lean-routing table whose links reach their routes. Each row
 gives a method, a path and a handler. The handler's signature gives the rest. Its first argument is
 the access value. The path capture with the same name fills a later argument, which must be a `Nat`
-or a `String`. An argument with no capture of its name reads the query parameter of that name
+or a `String`. An argument of type `IdempotencyKey` reads the `Idempotency-Key` header, under a
+scope made of the row's method and path, and only a POST, PUT or PATCH row takes one. A request
+without one usable key gets `400`. An argument with no capture of its name reads the query parameter of that name
 when its type has a `FromQuery` instance. At most one other argument is left, and it is the request
 body. Its type needs a `FromBody` instance, and only a POST, PUT or PATCH row takes one. The result type
 needs a `ToAnswer` instance, and the command wraps each handler into an `Endpoint`. A plain value
@@ -118,10 +120,10 @@ theorem Api.mem_allowed_iff {α : Type u} (t : Api α) (path : List String) (m :
 /-- The reply of `t` to a request, run against `world` with no server. `none` means no route
 matches the method and path. -/
 def Api.reply? (t : Api Endpoint) (method : Std.Http.Method) (path : List String)
-    (query : Query := []) (contentType : Option String := none)
-    (body : ByteArray := ByteArray.empty) (world : World := { clock := 0 }) : Option Reply :=
+    (query : Query := []) (head : Head := {}) (body : ByteArray := ByteArray.empty)
+    (world : World := { clock := 0 }) : Option Reply :=
   match matchTable t.routes method path with
-  | some (_, endpoint) => some ((endpoint.reply query contentType body).value world)
+  | some (_, endpoint) => some ((endpoint.reply query head body).value world)
   | none => none
 
 /-- The decoded path of a link to `handler`, as a function of the handler's arguments after the
@@ -219,12 +221,19 @@ private meta structure Row where
   queryTypes? : Option (List Term)
   /-- The argument that the request body fills, if the handler has one. -/
   body? : Option Name
+  /-- The argument that the `Idempotency-Key` header fills, if the handler has one. -/
+  key? : Option Name
 
 /-- The last component of `n`, which names the declarations generated for it. -/
 private meta def lastComponent (n : Name) : String :=
   match n.eraseMacroScopes with
   | .str _ s => s
   | other => other.toString
+
+/-- The scope of the row's idempotency keys, which is its method and path, such as
+`POST /orders`. A key used on one row is still new on another. -/
+private meta def Row.scope (r : Row) : String :=
+  s!"{r.methodText} {r.path}"
 
 /-- How a row appears in an error message. -/
 private meta def Row.display (r : Row) : String :=
@@ -254,6 +263,7 @@ private meta structure Signature where
   queryTypes? : Option (List Term)
   /-- The argument that the request body fills, if there is one. -/
   body? : Option Name
+  key? : Option Name
 
 /-- Whether `cls type` has an instance. -/
 private meta def hasInstance (cls : Name) (type : Expr) : MetaM Bool := do
@@ -296,6 +306,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
     let mut queries := #[]
     let mut queryTypes? : Option (Array Term) := some #[]
     let mut body? : Option (Name × Expr) := none
+    let mut key? : Option Name := none
     for decl in decls[1:] do
       if isLink decl then
         continue
@@ -310,6 +321,15 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
             throwError m!"handler `{shown}` takes `{name} : {decl.type}`, but a path capture \
               fills only a `Nat` or `String` argument."
         args := args.push (name, kind)
+      else if ← withReducible (isDefEq decl.type (mkConst ``Espal.IdempotencyKey)) then
+        if let some first := key? then
+          throwError m!"handler `{shown}` takes `{first}` and `{name}` as idempotency keys, and \
+            a request sends one `Idempotency-Key` header."
+        unless ["POST", "PUT", "PATCH"].contains methodText do
+          throwError m!"handler `{shown}` takes the idempotency key `{name}`, which the \
+            `Idempotency-Key` header fills.\nOnly a POST, PUT or PATCH row takes one, and this \
+            row is {methodText}."
+        key? := some name
       else if ← hasInstance ``Espal.FromQuery decl.type then
         queries := queries.push name
         if ← hasLawfulQuery decl.type then
@@ -338,7 +358,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
         Return `Text` for plain text, or a type that derives `Json`."
     let sig : Signature :=
       { args := args.toList, callArgs := callArgs.toList, queries := queries.toList
-        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1) }
+        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key? }
     return sig
 
 /-- The syntax of `seg` as a `Routing.PathSeg` literal. -/
@@ -374,7 +394,7 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
   do
   let callArgs : Array Term := r.callArgs.toArray.map fun n => mkIdent n
   let call ← `($(mkCIdent r.handler) {} $callArgs*)
-  if r.queries.isEmpty then
+  if r.queries.isEmpty && r.key?.isNone then
     match r.body? with
     | none =>
       `(Espal.Endpoint.ofValue $call)
@@ -382,17 +402,20 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
       `(Espal.Endpoint.ofBody fun $(funBinder (mkIdent body)) => $call)
   else
     let query ← `(query)
+    let head ← `(head)
     let decode ← `(decode)
     let mut reply ← `(Espal.ToAnswer.answer $call)
     if let some body := r.body? then
       reply ← `($decode fun $(funBinder (mkIdent body)) => $reply)
     for q in r.queries.reverse do
       reply ← `(Espal.withQuery $query $(quote q.toString) fun $(funBinder (mkIdent q)) => $reply)
+    if let some key := r.key? then
+      reply ← `(Espal.withKey $(quote r.scope) $head fun $(funBinder (mkIdent key)) => $reply)
     match r.body? with
     | none =>
-      `(Espal.Endpoint.noBody fun $query => $reply)
+      `(Espal.Endpoint.noBody fun $query $head => $reply)
     | some _ =>
-      `(Espal.Endpoint.ofQueryBody fun $query $decode => $reply)
+      `(Espal.Endpoint.ofQueryBody fun $query $head $decode => $reply)
 
 /-- `links_to% h` is the type of the `LinkTo` instance that the `api` command declares for the
 handler `h`. A handler that links to `h` takes it as an instance argument, `[links_to% h]`. -/
@@ -504,7 +527,7 @@ elab_rules : command
         { ref := row, limit? := rowLimit?.map (·.getNat), methodText, method, path, handler, segs
           args := sig.args
           callArgs := sig.callArgs, queries := sig.queries, queryTypes? := sig.queryTypes?
-          body? := sig.body? }
+          body? := sig.body?, key? := sig.key? }
     -- The check `linksDisjoint` makes, run here so the error names both routes.
     let rowsArr := parsed
     for hj : j in [0:rowsArr.size] do
@@ -550,7 +573,7 @@ elab_rules : command
         instance $instName:ident : Espal.PathTo $handlerIdent $pathType := ⟨$pathFn⟩)
       let some queryTypes := r.queryTypes?
         | continue
-      let linkArgs := r.callArgs.filter fun n => some n != r.body?
+      let linkArgs := r.callArgs.filter fun n => some n != r.body? && some n != r.key?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -647,7 +670,7 @@ elab_rules : command
       -- The `linkTo` theorem, when every query argument can be written back.
       let some queryTypes := r.queryTypes?
         | continue
-      let linkArgs := r.callArgs.filter fun n => some n != r.body?
+      let linkArgs := r.callArgs.filter fun n => some n != r.body? && some n != r.key?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -662,7 +685,7 @@ elab_rules : command
         `(Lean.Parser.Term.bracketedBinderF| ($(mkIdent n) : $type))
       let fresh (base : String) : Ident :=
         mkIdent (Name.mkSimple (if r.callArgs.contains (Name.mkSimple base) then base ++ "'" else base))
-      let contentType := fresh "contentType"
+      let head := fresh "head"
       let bytes := fresh "bytes"
       let hypTerms : Array Term := (captures r.segs).toArray.filterMap fun (n, kind) =>
         match kind with
@@ -670,9 +693,17 @@ elab_rules : command
         | .nat => none
       let callArgs : Array Term := r.callArgs.toArray.map fun n => mkIdent n
       let call ← `($handlerIdent {} $callArgs*)
-      let supplied ← match r.body? with
-        | none => `(Espal.Endpoint.ofValue $call)
-        | some body => `(Espal.Endpoint.ofBody fun $(funBinder (mkIdent body)) => $call)
+      let supplied ← match r.key?, r.body? with
+        | none, none => `(Espal.Endpoint.ofValue $call)
+        | none, some body => `(Espal.Endpoint.ofBody fun $(funBinder (mkIdent body)) => $call)
+        | some key, none =>
+          `(Espal.Endpoint.noBody fun _ head =>
+              Espal.withKey $(quote r.scope) head fun $(funBinder (mkIdent key)) =>
+                Espal.ToAnswer.answer $call)
+        | some key, some body =>
+          `(Espal.Endpoint.ofQueryBody fun _ head decode =>
+              Espal.withKey $(quote r.scope) head fun $(funBinder (mkIdent key)) =>
+                decode fun $(funBinder (mkIdent body)) => Espal.ToAnswer.answer $call)
       let pathThm := mkIdentFrom apiId
         (apiName ++ Name.mkSimple s!"pathTo_{lastComponent r.handler}")
       let linkThm := mkIdentFrom r.ref
@@ -694,12 +725,12 @@ elab_rules : command
               Espal.withQuery])
       elabCommand <| ← `(command|
         theorem $linkThm:ident $linkBinders:bracketedBinder* $linkableBinders:bracketedBinder*
-            ($contentType : Option String) ($bytes : ByteArray) :
+            ($head : Espal.Head) ($bytes : ByteArray) :
             (Routing.matchTable (Espal.Api.routes $apiId) $(mkCIdent r.method)
                 (Espal.linkTo $handlerIdent $linkTerms*).path).map
               (fun m =>
                 Espal.Endpoint.reply m.2 (Espal.linkTo $handlerIdent $linkTerms*).query
-                  $contentType $bytes) =
-              some (Espal.Endpoint.reply $supplied [] $contentType $bytes) := by $linkProof)
+                  $head $bytes) =
+              some (Espal.Endpoint.reply $supplied [] $head $bytes) := by $linkProof)
 
 end Espal.ApiCommand

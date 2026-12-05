@@ -13,7 +13,7 @@ public import EspalCore.Query
 
 A `Reply` is a response before it reaches the server: a status, a content type, bytes and any
 other headers. An `Endpoint` is what a route does once its path matched. It answers from the
-request's query, and some endpoints need the request body as well. The `api` command wraps each
+request's query and its head, and some endpoints need the request body as well. The `api` command wraps each
 handler into an `Endpoint`, so one table holds handlers with different result and body types.
 
 `ToReply` says how a value becomes a reply, and `FromBody` says how a request body becomes a
@@ -47,12 +47,21 @@ structure Reply where
   headers : List (String × String) := []
   deriving Inhabited
 
+/-- The parts of a request's headers that an endpoint reads. -/
+structure Head where
+  /-- The value of the `Content-Type` header. -/
+  contentType : Option String := none
+  /-- Every value of the `Idempotency-Key` header, in the order the request sent them. -/
+  idempotencyKeys : List String := []
+  deriving Inhabited, Repr
+
 /-- What a route does once its path matched. -/
 inductive Endpoint where
-  /-- The route answers from the query, without reading the request body. -/
-  | noBody (run : Query → Eff Reply)
-  /-- The route answers from the query and the bytes of a request body of type `mediaType`. -/
-  | withBody (mediaType : String) (run : Query → ByteArray → Eff Reply)
+  /-- The route answers from the query and the head, without reading the request body. -/
+  | noBody (run : Query → Head → Eff Reply)
+  /-- The route answers from the query, the head and the bytes of a request body of type
+  `mediaType`. -/
+  | withBody (mediaType : String) (run : Query → Head → ByteArray → Eff Reply)
 
 /-- How a handler's result becomes a reply. -/
 class ToReply (α : Type) where
@@ -144,6 +153,16 @@ def Reply.badQuery (parameter detail : String) : Reply :=
         "}").toUTF8,
     []⟩
 
+/-- The `400` reply for a request header that is missing or malformed, as an RFC 9457 problem. -/
+def Reply.badHeader (header detail : String) : Reply :=
+  ⟨400, "application/problem+json",
+    ("{\"type\":\"/problems/header\",\"title\":\"A request header is invalid\",\"status\":400,\"header\":" ++
+        jsonString header ++
+        ",\"detail\":" ++
+        jsonString detail ++
+        "}").toUTF8,
+    []⟩
+
 /-- The `405` reply for a path that answers only the methods in `allow`, as an RFC 9457 problem.
 The `Allow` header lists them. -/
 def Reply.methodNotAllowed (allow : List String) : Reply :=
@@ -180,22 +199,67 @@ def withBytes {β : Type} [FromBody β] (bytes : ByteArray) (next : β → Eff R
   | .ok body => next body
   | .error reply => pure reply
 
+/-- The key that a request sent under `scope`, from the values of its `Idempotency-Key` header.
+The one value is the key's text, unchanged, so a quoted and a bare spelling are two keys. A
+request with no value, with more than one, or with a value that is empty or longer than 255 bytes
+gets the `400` problem. -/
+def IdempotencyKey.ofHeader (scope : String) (values : List String) : Except Reply IdempotencyKey :=
+  match values with
+  | [] => .error (.badHeader "idempotency-key" "The header is missing.")
+  | [text] =>
+    match IdempotencyKey.ofString? scope text with
+    | some key => .ok key
+    | none => .error (.badHeader "idempotency-key" "The key must take 1 to 255 bytes.")
+  | _ :: _ :: _ => .error (.badHeader "idempotency-key" "The header appears more than once.")
+
+/-- `ofHeader` accepts exactly one value, and the key holds that value under `scope`. -/
+theorem IdempotencyKey.ofHeader_eq_ok (scope : String) (values : List String)
+    (key : IdempotencyKey) :
+    IdempotencyKey.ofHeader scope values = .ok key ↔ key.scope = scope ∧ values = [key.key] := by
+  obtain ⟨_, text, fits⟩ := key
+  match values with
+  | [] | _ :: _ :: _ => simp [IdempotencyKey.ofHeader]
+  | [value] =>
+    simp only [IdempotencyKey.ofHeader, IdempotencyKey.ofString?]
+    by_cases h : 0 < value.utf8ByteSize ∧ value.utf8ByteSize ≤ 255
+    · simp only [h, and_self, dite_true, Except.ok.injEq, IdempotencyKey.mk.injEq, List.cons.injEq,
+        and_true]
+      exact ⟨fun ⟨hs, hk⟩ => ⟨hs.symm, hk⟩, fun ⟨hs, hk⟩ => ⟨hs.symm, hk⟩⟩
+    · simp only [h, dite_false, reduceCtorEq, List.cons.injEq, and_true, false_iff]
+      rintro ⟨_, rfl⟩
+      exact h fits
+
+/-- Reads the request's idempotency key under `scope` and answers with `next`'s reply. A request
+that `IdempotencyKey.ofHeader` refuses gets its reply, and `next` doesn't run. -/
+def withKey (scope : String) (head : Head) (next : IdempotencyKey → Eff Reply) : Eff Reply :=
+  match IdempotencyKey.ofHeader scope head.idempotencyKeys with
+  | .ok key => next key
+  | .error reply => pure reply
+
+theorem withKey_ok (scope : String) (head : Head) (next : IdempotencyKey → Eff Reply)
+    (key : IdempotencyKey) (h : IdempotencyKey.ofHeader scope head.idempotencyKeys = .ok key) :
+    withKey scope head next = next key := by simp [withKey, h]
+
+theorem withKey_error (scope : String) (head : Head) (next : IdempotencyKey → Eff Reply)
+    (reply : Reply) (h : IdempotencyKey.ofHeader scope head.idempotencyKeys = .error reply) :
+    withKey scope head next = pure reply := by simp [withKey, h]
+
 /-- The endpoint of a handler that takes no query parameter and no body. -/
 def Endpoint.ofValue {ρ : Type u} [ToAnswer ρ] (result : ρ) : Endpoint :=
-  .noBody fun _ => ToAnswer.answer result
+  .noBody fun _ _ => ToAnswer.answer result
 
 /-- The endpoint of a handler that takes a body and no query parameter. A body that `fromBody`
 refuses gets its reply, and the handler doesn't run. -/
 def Endpoint.ofBody {β : Type} {ρ : Type u} [FromBody β] [ToAnswer ρ] (handler : β → ρ) :
     Endpoint :=
-  .withBody (FromBody.mediaType β) fun _ bytes =>
+  .withBody (FromBody.mediaType β) fun _ _ bytes =>
     withBytes bytes fun body => ToAnswer.answer (handler body)
 
-/-- The endpoint of a handler that takes query parameters and a body. `run` gets the query and a
-function that decodes the body, so it can check the query first. -/
+/-- The endpoint of a handler that takes a body with query parameters or a header. `run` gets the
+query, the head and a function that decodes the body, so it can check the others first. -/
 def Endpoint.ofQueryBody {β : Type} [FromBody β]
-    (run : Query → ((β → Eff Reply) → Eff Reply) → Eff Reply) : Endpoint :=
-  .withBody (FromBody.mediaType β) fun query bytes => run query (withBytes bytes)
+    (run : Query → Head → ((β → Eff Reply) → Eff Reply) → Eff Reply) : Endpoint :=
+  .withBody (FromBody.mediaType β) fun query head bytes => run query head (withBytes bytes)
 
 /-- The `415` reply, if `endpoint` takes a body and `contentType` doesn't declare its media
 type. The server checks this before it reads the body. -/
@@ -205,26 +269,25 @@ def Endpoint.refusal? (endpoint : Endpoint) (contentType : Option String) : Opti
   | .withBody mediaType _ =>
     if declaresMedia mediaType contentType then none else some (.unsupportedMedia mediaType)
 
-/-- The program that answers a request with the given query, `Content-Type` header and body. A
-refusal answers at once, and the endpoint's own program doesn't run. -/
-def Endpoint.reply (endpoint : Endpoint) (query : Query) (contentType : Option String)
-    (body : ByteArray) : Eff Reply :=
-  match endpoint.refusal? contentType, endpoint with
+/-- The program that answers a request with the given query, head and body. A refusal answers at
+once, and the endpoint's own program doesn't run. -/
+def Endpoint.reply (endpoint : Endpoint) (query : Query) (head : Head) (body : ByteArray) :
+    Eff Reply :=
+  match endpoint.refusal? head.contentType, endpoint with
   | some refusal, _ => pure refusal
-  | none, .noBody run => run query
-  | none, .withBody _ run => run query body
+  | none, .noBody run => run query head
+  | none, .withBody _ run => run query head body
 
 @[simp]
-theorem Endpoint.reply_noBody (run : Query → Eff Reply) (query : Query)
-    (contentType : Option String) (body : ByteArray) :
-    (Endpoint.noBody run).reply query contentType body = run query :=
+theorem Endpoint.reply_noBody (run : Query → Head → Eff Reply) (query : Query) (head : Head)
+    (body : ByteArray) : (Endpoint.noBody run).reply query head body = run query head :=
   rfl
 
 @[simp]
-theorem Endpoint.reply_withBody (mediaType : String) (run : Query → ByteArray → Eff Reply)
-    (query : Query) (contentType : Option String) (body : ByteArray) :
-    (Endpoint.withBody mediaType run).reply query contentType body =
-      if declaresMedia mediaType contentType then run query body
+theorem Endpoint.reply_withBody (mediaType : String) (run : Query → Head → ByteArray → Eff Reply)
+    (query : Query) (head : Head) (body : ByteArray) :
+    (Endpoint.withBody mediaType run).reply query head body =
+      if declaresMedia mediaType head.contentType then run query head body
       else pure (.unsupportedMedia mediaType) := by
   simp only [Endpoint.reply, Endpoint.refusal?]
   split <;> simp_all

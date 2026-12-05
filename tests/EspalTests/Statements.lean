@@ -542,3 +542,40 @@ info: Espal.costs_forIn {α σ : Type} (xs : List α) (init : σ) (f : α → σ
 /-- info: 'Espal.costs_forIn' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.costs_forIn
+
+/--
+info: Espal.IdempotencyKey.ofHeader_eq_ok (scope : String) (values : List String) (key : Espal.IdempotencyKey) :
+  Espal.IdempotencyKey.ofHeader scope values = Except.ok key ↔ key.scope = scope ∧ values = [key.key]
+-/
+#guard_msgs in
+#check Espal.IdempotencyKey.ofHeader_eq_ok
+
+/--
+info: 'Espal.IdempotencyKey.ofHeader_eq_ok' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.IdempotencyKey.ofHeader_eq_ok
+
+/--
+info: Espal.withKey_ok (scope : String) (head : Espal.Head) (next : Espal.IdempotencyKey → Espal.Eff Espal.Reply)
+  (key : Espal.IdempotencyKey) (h : Espal.IdempotencyKey.ofHeader scope head.idempotencyKeys = Except.ok key) :
+  Espal.withKey scope head next = next key
+-/
+#guard_msgs in
+#check Espal.withKey_ok
+
+/-- info: 'Espal.withKey_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.withKey_ok
+
+/--
+info: Espal.withKey_error (scope : String) (head : Espal.Head) (next : Espal.IdempotencyKey → Espal.Eff Espal.Reply)
+  (reply : Espal.Reply) (h : Espal.IdempotencyKey.ofHeader scope head.idempotencyKeys = Except.error reply) :
+  Espal.withKey scope head next = pure reply
+-/
+#guard_msgs in
+#check Espal.withKey_error
+
+/-- info: 'Espal.withKey_error' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.withKey_error
