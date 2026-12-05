@@ -212,7 +212,17 @@ The guarantee breaks in these cases:
 - Handler code builds a `Scope` from a request field instead of the signed-in session. The `Scope` constructor stays private to the authentication module.
 - A join scopes one side only.
 - A background job runs without a scope.
-- A pooled connection keeps the previous request's tenant setting. On Postgres, Espal sets it with `SET LOCAL` inside each transaction, and a plain `SET` stays out of the code. SQL Server needs its own reset rule.
+- A pooled connection keeps the previous request's tenant setting. SQL Server needs its own reset rule.
+
+On Postgres, `Pool.database` takes a `Tenant`. Every `query`, `statement`, `atomically` and `once` then runs in a transaction that begins with `Tenant.statement`, which sets `espal.tenant` for that transaction alone. Requests share a pipelined session, so a setting that lasted longer would apply one request's tenant to another's statements. A request with no tenant sends no setting, and a policy shows it no rows. A `Tenant` is never empty, since Postgres reads the setting as the empty text after a transaction.
+
+`lake exe postgres-test` checks this against a table with a policy. Two tenants each see their own rows through all four operations, also when forty of their requests interleave on one session. A forged insert is refused, and a request with no tenant sees no rows on a session that just ran for a tenant. No theorem covers this layer.
+
+What is still to come:
+
+- No request gets a tenant yet. Authentication will build it from the signed-in session.
+- The idempotency key table has no tenant column, so two tenants that send the same key on one route share it. The key needs the tenant in its scope before tenants use `once`.
+- A query for a tenant reaches 74 to 88 percent of the rate without one on four connections, since its texts aren't prepared. The [results](bench/results/postgres/2026-12-05-cloud-4vcpu/README.md) have the numbers.
 
 Every fault test in [load testing](#load-testing-and-behavior-under-faults) also counts cross-tenant reads. The target is zero.
 

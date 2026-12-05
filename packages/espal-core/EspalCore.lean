@@ -17,6 +17,7 @@ public import EspalCore.Query
 public import EspalCore.ReadOnly
 public import EspalCore.Reply
 public import EspalCore.Secret
+public import EspalCore.Tenant
 
 /-!
 # espal-core

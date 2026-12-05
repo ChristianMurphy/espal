@@ -6,9 +6,9 @@ import Espal
 Measures queries per second through `espal-postgres`, with `workers` lookups in flight over a pool
 of `conns` read-only sessions. Each lookup is TechEmpower's single-row query on the `world` table.
 
-Usage: `lake exe postgres-bench CONNS WORKERS SECONDS [TIMEOUT_MS]`, with the connection string
-in `ESPAL_BENCH_DATABASE`. The time limit per statement defaults to the pool's 5000 ms, and zero
-sets none.
+Usage: `lake exe postgres-bench CONNS WORKERS SECONDS [TIMEOUT_MS] [TENANT]`, with the connection
+string in `ESPAL_BENCH_DATABASE`. The time limit per statement defaults to the pool's 5000 ms,
+and zero sets none. With a tenant, each lookup runs in a transaction that sets it first.
 -/
 
 open Espal Espal.Postgres Std.Async
@@ -52,7 +52,8 @@ public def main (args : List String) : IO UInt32 := do
         "ESPAL_BENCH_DATABASE" | throw (IO.userError "set ESPAL_BENCH_DATABASE to a libpq connection string")
   let timeoutMs := (args[3]?.bind String.toNat?).getD 5000
   let pool ← Pool.connect (.wrap conninfo) (size := conns) (timeoutMs := timeoutMs.toUInt32)
-  let database := pool.database
+  let tenant := args[4]?.bind Tenant.ofString?
+  let database := pool.database tenant
   let outcome ←
     (Async.block do
           discard <| lookup database 42
@@ -65,7 +66,7 @@ public def main (args : List String) : IO UInt32 := do
           let elapsed := ((← IO.monoNanosNow) - started).toFloat / 1e9
           let total := counts.foldl (· + ·) 0
           IO.println
-              s!"espal-postgres conns={conns} workers={workers}: {total} queries in {elapsed}s = {(total.toFloat / elapsed).round} q/s").toBaseIO
+              s!"espal-postgres conns={conns} workers={workers} tenant={tenant.map (·.id)}: {total} queries in {elapsed}s = {(total.toFloat / elapsed).round} q/s").toBaseIO
   pool.close
   match outcome with
   | .ok () =>
