@@ -2,8 +2,9 @@
 // does: one thread waits in espal_pq_next while others call espal_pq_send. `tests/sanitize.sh`
 // builds it with AddressSanitizer, UndefinedBehaviorSanitizer and ThreadSanitizer.
 //
-// It checks that every statement gets exactly one answer, that a session ended by the server
-// fails the reader without a crash, and that a close wakes an idle reader.
+// It checks that every statement gets exactly one answer, that a batch gets one answer for all
+// its statements, that a session ended by the server fails the reader without a crash, and that
+// a close wakes an idle reader.
 #include <lean/lean.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -16,6 +17,8 @@ extern void lean_finalize_thread(void);
 extern lean_obj_res espal_pq_connect(b_lean_obj_arg conninfo, uint8_t read_only, uint32_t timeout);
 extern lean_obj_res espal_pq_send(b_lean_obj_arg conn, b_lean_obj_arg sql, b_lean_obj_arg name,
                                    uint8_t prepare, b_lean_obj_arg params);
+extern lean_obj_res espal_pq_send_batch(b_lean_obj_arg conn, b_lean_obj_arg sqls,
+                                         b_lean_obj_arg paramss);
 extern lean_obj_res espal_pq_next(b_lean_obj_arg conn);
 extern lean_obj_res espal_pq_close(b_lean_obj_arg conn);
 
@@ -103,9 +106,11 @@ static void *reader(void *p) {
       arg->failed = 1;
       break;
     }
-    // `Except.ok rows` has tag 1. The one cell holds the number that was sent.
-    if (lean_obj_tag(answer) == 1) {
-      lean_object *rows = lean_ctor_get(answer, 0);
+    // `Except.ok steps` has tag 1, and the last step holds the statement's rows. The one cell
+    // holds the number that was sent.
+    if (lean_obj_tag(answer) == 1 && lean_array_size(lean_ctor_get(answer, 0)) > 0) {
+      lean_object *steps = lean_ctor_get(answer, 0);
+      lean_object *rows = lean_array_get_core(steps, lean_array_size(steps) - 1);
       if (lean_array_size(rows) == 1) {
         lean_object *cell = lean_array_get_core(lean_array_get_core(rows, 0), 0);
         if (!lean_is_scalar(cell)) {
@@ -144,6 +149,50 @@ static void many_senders(void) {
   for (int i = 0; i < TOTAL; i++)
     if (r->seen[i] != (i == 0 ? 2 : 1)) die("a statement did not get exactly one answer");
   free(r);
+  lean_dec(conn);
+}
+
+// Sends `count` statements as one batch, each with no parameters. Returns whether it was sent.
+static int send_batch(lean_object *conn, const char **sqls, size_t count) {
+  lean_object *texts = lean_mk_empty_array();
+  lean_object *paramss = lean_mk_empty_array();
+  for (size_t i = 0; i < count; i++) {
+    texts = lean_array_push(texts, lean_mk_string(sqls[i]));
+    paramss = lean_array_push(paramss, lean_mk_empty_array());
+  }
+  lean_object *unit = take(espal_pq_send_batch(conn, texts, paramss));
+  lean_dec(texts);
+  lean_dec(paramss);
+  return unit != NULL;
+}
+
+// A batch gets one answer: the rows of every statement, or the refusal of the first that
+// failed. A statement sent after a refused batch still gets its own answer.
+static void batches(void) {
+  lean_object *conn = connect_or_die();
+  const char *good[] = {"select 1", "select 2", "select 3"};
+  const char *bad[] = {"select 1", "select 1 / 0", "select 3"};
+  for (int i = 0; i < 200; i++) {
+    if (!send_batch(conn, good, 3)) die("a batch send failed");
+    if (!send_batch(conn, bad, 3)) die("a batch send failed");
+    if (!send_one(conn, "select 4", NULL)) die("a send failed");
+  }
+  for (int i = 0; i < 200; i++) {
+    lean_object *answer = take(espal_pq_next(conn));
+    if (answer == NULL) die("a batch got no answer");
+    if (lean_obj_tag(answer) != 1 || lean_array_size(lean_ctor_get(answer, 0)) != 3)
+      die("a batch did not get the rows of each statement");
+    lean_dec(answer);
+    answer = take(espal_pq_next(conn));
+    if (answer == NULL) die("a refused batch got no answer");
+    if (lean_obj_tag(answer) != 0) die("a batch with a failing statement was not refused");
+    lean_dec(answer);
+    answer = take(espal_pq_next(conn));
+    if (answer == NULL) die("a statement after a refused batch got no answer");
+    if (lean_obj_tag(answer) != 1 || lean_array_size(lean_ctor_get(answer, 0)) != 1)
+      die("a statement after a refused batch did not get its rows");
+    lean_dec(answer);
+  }
   lean_dec(conn);
 }
 
@@ -197,6 +246,7 @@ int main(void) {
   lean_initialize_runtime_module();
   for (int round = 0; round < 5; round++) {
     many_senders();
+    batches();
     ended_session();
     close_while_idle();
   }
