@@ -322,7 +322,7 @@ Setting a field the model owns, such as `{ body with teacher := t }`, already fa
 
 The [lean-json note](lean-json.md) records the JSON decisions. We checked each statement here about lean-json against its commit `4a0cf59`.
 
-- `deriving Json` gives `ToJson`, `FromJson`, `LawfulJson`, `WireJson` and the schema. An author meets the classes only when writing a codec by hand.
+- `deriving Json` gives `ToJson`, `FromJson`, `LawfulJson`, `TotalJson`, `WireJson` and `TotalWire`. The schema comes later. An author meets the classes only when writing a codec by hand.
 - Integers of 64 bits or more, such as `Nat`, `Int`, `UInt64` and `Int64`, travel as decimal strings, as [client and server agreement](../../ROADMAP.md#client-and-server-agree) says. Smaller integers travel as numbers. lean-json writes `Nat` and `Int` as numbers and `UInt64` as a string. It has no instances for `Int64` or for the 8, 16 and 32-bit types, so Espal needs its own. Espal's `Small` travels as a number.
 - lean-json leaves out a field named `note?` when it is `none`, and it decodes both `null` and a missing key to `none`. The TypeScript client types the field as `note?: string`. `Option (Option α)` doesn't round trip, so update types use their own three-state type for nullable columns.
 - The derived decoder decides each proof field, as in `Title`, `Item` and `Graded`, once every data field decodes. A failure names the proof field, such as "fails the check short".
