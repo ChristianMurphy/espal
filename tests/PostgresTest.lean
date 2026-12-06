@@ -401,8 +401,10 @@ def checks (pool : Pool) : IO Unit := do
   check s!"an empty batch should give no rows, got {repr empty}" (empty == .ok [])
   -- A write under a key takes effect once, whoever retries and however the retries race.
   discard <| run ⟨"drop table if exists espal_idempotency_keys", #[]⟩
-  discard <| run IdempotencyKey.table
-  discard <| run IdempotencyKey.table
+  let setup ← Async.block (database.atomically IdempotencyKey.table)
+  check s!"the key table's statements should run, got {repr setup}" (setup.toOption.isSome)
+  let setup ← Async.block (database.atomically IdempotencyKey.table)
+  check s!"the key table's statements should run twice, got {repr setup}" (setup.toOption.isSome)
   let under (key : IdempotencyKey) (ss : List Statement) : IO (Except DbError Once) :=
     Async.block ((once key ss).run database)
   let some paid := IdempotencyKey.ofString? "orders.pay" "attempt-1"
@@ -525,9 +527,24 @@ def checks (pool : Pool) : IO Unit := do
           let seen ← Async.block (forAcme.query names)
           check s!"a read for a tenant should see its own rows, got {repr seen}"
               (seen == .ok #[#[some "a1"], #[some "a2"]])
+          -- Another tenant's use of the same key in the same scope is a first use.
+          let theirs ← Async.block ((once key [add "globex" "g3"]).run forGlobex)
+          check s!"another tenant's first use of a key should be fresh, got {repr theirs}"
+              (theirs == .ok (.fresh [#[]]))
+          let theirs ← Async.block ((once key [add "globex" "g4"]).run forGlobex)
+          check s!"another tenant's retry should be a repeat, got {repr theirs}"
+              (theirs == .ok .repeated)
+          let keys : Statement :=
+            ⟨"select tenant from espal_idempotency_keys where key = 'attempt-5'", #[]⟩
+          let mine ← Async.block (forAcme.query keys)
+          check s!"a tenant should see its own keys only, got {repr mine}"
+              (mine == .ok #[#[some "acme"]])
+          let none ← Async.block (unscoped.query keys)
+          check s!"a request with no tenant should see no tenant's keys, got {repr none}"
+              (none == .ok #[])
           let other ← Async.block (forGlobex.query names)
           check s!"the other tenant should see its own rows, got {repr other}"
-              (other == .ok #[#[some "g1"], #[some "g2"]])
+              (other == .ok #[#[some "g1"], #[some "g2"], #[some "g3"]])
           -- The sessions just ran for a tenant. A request with none must not inherit it.
           let leaked ← Async.block (unscoped.query names)
           check s!"a read with no tenant should see no rows, got {repr leaked}" (leaked == .ok #[])
@@ -561,7 +578,7 @@ def checks (pool : Pool) : IO Unit := do
             let want : Answer :=
               .ok
                 (if i % 2 == 0 then #[#[some "a1"], #[some "a2"]]
-                else #[#[some "g1"], #[some "g2"]])
+                else #[#[some "g1"], #[some "g2"], #[some "g3"]])
             check s!"interleaved request {i} should see its own tenant's rows, got {repr got}"
                 (got == want) :
           IO Unit).toBaseIO
@@ -570,7 +587,7 @@ def checks (pool : Pool) : IO Unit := do
     throw (IO.userError s!"the tenant check failed: {error}")
   let rows ← read ⟨"select count(*) from espal_test_tenants", #[]⟩
   -- The test's own session has no tenant, so a policy shows it no rows unless its role is exempt.
-  let visible := if exempt == #[#[some "t"]] then "4" else "0"
+  let visible := if exempt == #[#[some "t"]] then "5" else "0"
   check s!"the test's own session should count {visible} rows, got {repr rows}"
       (rows == #[#[some visible]])
   discard <| run ⟨"drop table espal_test_tenants", #[]⟩

@@ -155,14 +155,28 @@ used before. -/
 def IdempotencyKey.constraint : String :=
   "espal_idempotency_keys_once"
 
-/-- Creates the table of used keys, unless it exists. An app runs it before it serves requests. -/
-def IdempotencyKey.table : Statement :=
-  ⟨"create table if not exists espal_idempotency_keys (scope text not null, key text not null, \
-    created_at timestamptz not null default now(), constraint espal_idempotency_keys_once \
-    primary key (scope, key))",
-    #[]⟩
+/-- Creates the table of used keys, unless it exists. An app runs the list with `atomically`
+before it serves requests.
 
-/-- Records the key as used. The database refuses it for a key that is already recorded. -/
+The database fills `tenant` from the transaction's `espal.tenant` setting, and a request with no
+tenant records the empty text. Two tenants can then use one key in one scope. The policy shows a
+request its own tenant's keys only. -/
+def IdempotencyKey.table : List Statement :=
+  [⟨"create table if not exists espal_idempotency_keys (tenant text not null default \
+      coalesce(current_setting('espal.tenant', true), ''), scope text not null, key text not \
+      null, created_at timestamptz not null default now(), constraint \
+      espal_idempotency_keys_once primary key (tenant, scope, key))",
+      #[]⟩,
+    ⟨"alter table espal_idempotency_keys enable row level security", #[]⟩,
+    ⟨"alter table espal_idempotency_keys force row level security", #[]⟩,
+    ⟨"drop policy if exists espal_idempotency_keys_tenant on espal_idempotency_keys", #[]⟩,
+    ⟨"create policy espal_idempotency_keys_tenant on espal_idempotency_keys \
+      using (tenant = coalesce(current_setting('espal.tenant', true), '')) \
+      with check (tenant = coalesce(current_setting('espal.tenant', true), ''))",
+      #[]⟩]
+
+/-- Records the key as used. The database refuses it for a key that the same tenant already
+recorded in the same scope. -/
 def IdempotencyKey.statement (key : IdempotencyKey) : Statement :=
   ⟨"insert into espal_idempotency_keys (scope, key) values ($1, $2)", #[key.scope, key.key]⟩
 

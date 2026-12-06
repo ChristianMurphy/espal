@@ -218,10 +218,11 @@ On Postgres, `Pool.database` takes a `Tenant`. Every `query`, `statement`, `atom
 
 `lake exe postgres-test` checks this against a table with a policy. Two tenants each see their own rows through all four operations, also when forty of their requests interleave on one session. A forged insert is refused, and a request with no tenant sees no rows on a session that just ran for a tenant. No theorem covers this layer.
 
+The idempotency key table records a tenant with each key. Postgres fills the column from `espal.tenant`, so a handler can't leave it out, and a request with no tenant records the empty text. Two tenants that send the same key on one route each get a first use. A policy on the table shows a request its own tenant's keys only. The same test checks both, and the `World` model has no tenant, so no theorem does.
+
 What is still to come:
 
 - No request gets a tenant yet. Authentication will build it from the signed-in session.
-- The idempotency key table has no tenant column, so two tenants that send the same key on one route share it. The key needs the tenant in its scope before tenants use `once`.
 - A query for a tenant reaches 74 to 88 percent of the rate without one on four connections, since its texts aren't prepared. The [results](bench/results/postgres/2026-12-05-cloud-4vcpu/README.md) have the numbers.
 
 Every fault test in [load testing](#load-testing-and-behavior-under-faults) also counts cross-tenant reads. The target is zero.
@@ -352,7 +353,7 @@ The guarantee has these gaps:
 - A test sends the header through the server and checks the key the handler gets. No proof covers that step.
 - A handler that takes a key requires it. An optional key is still to come.
 - The same key with a different request reads as a repeat. Telling the two apart needs a stored fingerprint of the request.
-- Keys never expire, since no job removes old ones yet. An app creates the key table with `IdempotencyKey.table` until migrations exist.
+- Keys never expire, since no job removes old ones yet. An app creates the key table by sending `IdempotencyKey.table` with `atomically` until migrations exist.
 - The guarantee breaks when the key commits outside the write's transaction. It also breaks for effects outside Postgres, such as an email or a webhook, which need a transactional outbox.
 
 A fault test that kills processes under load while clients retry, then counts rows, is still to come.
