@@ -31,3 +31,4 @@ import EspalTests.RouteTable
 import EspalTests.Secret
 import EspalTests.Serve
 import EspalTests.Statements
+import EspalTests.Tenant

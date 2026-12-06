@@ -1,0 +1,74 @@
+[
+  {
+    "variant": "tenant",
+    "conns": 1,
+    "workers": 1,
+    "queries": 28707,
+    "seconds": 5.034827,
+    "queries_per_second": 5702,
+    "client_cpu_us_per_query": 153.4,
+    "postgres_cpu_percent": 43,
+    "postgres_cpu_us_per_query": 75.6,
+    "output": "espal-postgres conns=1 workers=1 tenant=(some acme): 28707 queries in 5.034827s = 5702.000000 q/s"
+  },
+  {
+    "variant": "no-tenant",
+    "conns": 1,
+    "workers": 1,
+    "queries": 39510,
+    "seconds": 5.052954,
+    "queries_per_second": 7819,
+    "client_cpu_us_per_query": 129.9,
+    "postgres_cpu_percent": 25,
+    "postgres_cpu_us_per_query": 32.4,
+    "output": "espal-postgres conns=1 workers=1 tenant=none: 39510 queries in 5.052954s = 7819.000000 q/s"
+  },
+  {
+    "variant": "tenant",
+    "conns": 1,
+    "workers": 256,
+    "queries": 105818,
+    "seconds": 5.102691,
+    "queries_per_second": 20738,
+    "client_cpu_us_per_query": 74.4,
+    "postgres_cpu_percent": 71,
+    "postgres_cpu_us_per_query": 34.3,
+    "output": "espal-postgres conns=1 workers=256 tenant=(some acme): 105818 queries in 5.102691s = 20738.000000 q/s"
+  },
+  {
+    "variant": "no-tenant",
+    "conns": 1,
+    "workers": 256,
+    "queries": 109956,
+    "seconds": 5.078518,
+    "queries_per_second": 21651,
+    "client_cpu_us_per_query": 67.1,
+    "postgres_cpu_percent": 37,
+    "postgres_cpu_us_per_query": 17.1,
+    "output": "espal-postgres conns=1 workers=256 tenant=none: 109956 queries in 5.078518s = 21651.000000 q/s"
+  },
+  {
+    "variant": "tenant",
+    "conns": 4,
+    "workers": 256,
+    "queries": 199333,
+    "seconds": 5.124431,
+    "queries_per_second": 38899,
+    "client_cpu_us_per_query": 47.8,
+    "postgres_cpu_percent": 99,
+    "postgres_cpu_us_per_query": 25.3,
+    "output": "espal-postgres conns=4 workers=256 tenant=(some acme): 199333 queries in 5.124431s = 38899.000000 q/s"
+  },
+  {
+    "variant": "no-tenant",
+    "conns": 4,
+    "workers": 256,
+    "queries": 276023,
+    "seconds": 5.236926,
+    "queries_per_second": 52707,
+    "client_cpu_us_per_query": 36.4,
+    "postgres_cpu_percent": 85,
+    "postgres_cpu_us_per_query": 16.2,
+    "output": "espal-postgres conns=4 workers=256 tenant=none: 276023 queries in 5.236926s = 52707.000000 q/s"
+  }
+]

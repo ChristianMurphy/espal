@@ -462,6 +462,118 @@ def checks (pool : Pool) : IO Unit := do
   let bare ← request database .post ["once", "bare"]
   check s!"a request without the header should get 400, got {repr (bare.map (·.1))}"
       ((bare.map (·.1)) == some 400)
+  -- A request for a tenant touches that tenant's rows only, under a row-level security policy.
+  discard <| run ⟨"drop table if exists espal_test_tenants", #[]⟩
+  discard <| run ⟨"create table espal_test_tenants (tenant text not null, name text not null)", #[]⟩
+  discard <| run ⟨"alter table espal_test_tenants enable row level security", #[]⟩
+  discard <| run ⟨"alter table espal_test_tenants force row level security", #[]⟩
+  discard <|
+      run
+        ⟨"create policy espal_test_tenants_own on espal_test_tenants \
+          using (tenant = current_setting('espal.tenant', true)) \
+          with check (tenant = current_setting('espal.tenant', true))",
+          #[]⟩
+  let some acme := Tenant.ofString? "acme"
+    | throw (IO.userError "a tenant with a name should be accepted")
+  let some globex := Tenant.ofString? "globex"
+    | throw (IO.userError "a tenant with a name should be accepted")
+  check "the empty text should name no tenant" (Tenant.ofString? "").isNone
+  -- Postgres skips every policy for a superuser and for a role with `bypassrls`. Such a role
+  -- runs the tenant's requests as a plain role instead.
+  let exempt ←
+    read ⟨"select rolsuper or rolbypassrls from pg_roles where rolname = current_user", #[]⟩
+  let conninfo ←
+    if exempt == #[#[some "t"]] then
+      do
+        discard <|
+            run
+              ⟨"do $$ begin if not exists (select from pg_roles where rolname = \
+              'espal_test_tenant') then create role espal_test_tenant; end if; end $$",
+                #[]⟩
+        discard <|
+            run
+              ⟨"grant select, insert, update on espal_test_tenants, espal_idempotency_keys \
+              to espal_test_tenant",
+                #[]⟩
+        pure (Secret.wrap (pool.conninfo.reveal ++ " options='-c role=espal_test_tenant'"))
+    else
+      pure pool.conninfo
+  -- One connection of each kind, so every request below shares its session with the others.
+  let shared ← Pool.connect conninfo (size := 1)
+  let forAcme := shared.database (some acme)
+  let forGlobex := shared.database (some globex)
+  let unscoped := shared.database
+  let add (tenant name : String) : Statement :=
+    ⟨"insert into espal_test_tenants values ($1, $2)", #[tenant, name]⟩
+  let names : Statement := ⟨"select name from espal_test_tenants order by name", #[]⟩
+  let isolated ←
+    (do
+          let first ← Async.block (forAcme.statement (add "acme" "a1"))
+          check s!"a tenant should insert its own row, got {repr first}" (first == .ok #[])
+          let both ←
+            Async.block (forGlobex.atomically [add "globex" "g1", add "globex" "g2", names])
+          check s!"a batch for a tenant should see its own rows, got {repr both}"
+              (both == .ok [#[], #[], #[#[some "g1"], #[some "g2"]]])
+          let some key := IdempotencyKey.ofString? "tenants.add" "attempt-5"
+            | throw (IO.userError "a short key should be accepted")
+          let keyed ← Async.block ((once key [add "acme" "a2", names]).run forAcme)
+          check s!"a keyed write for a tenant should see its own rows, got {repr keyed}"
+              (keyed == .ok (.fresh [#[], #[#[some "a1"], #[some "a2"]]]))
+          let again ← Async.block ((once key [add "acme" "a3"]).run forAcme)
+          check s!"a retry for a tenant should be a repeat, got {repr again}"
+              (again == .ok .repeated)
+          let seen ← Async.block (forAcme.query names)
+          check s!"a read for a tenant should see its own rows, got {repr seen}"
+              (seen == .ok #[#[some "a1"], #[some "a2"]])
+          let other ← Async.block (forGlobex.query names)
+          check s!"the other tenant should see its own rows, got {repr other}"
+              (other == .ok #[#[some "g1"], #[some "g2"]])
+          -- The sessions just ran for a tenant. A request with none must not inherit it.
+          let leaked ← Async.block (unscoped.query names)
+          check s!"a read with no tenant should see no rows, got {repr leaked}" (leaked == .ok #[])
+          let leaked ← Async.block (unscoped.statement names)
+          check s!"a statement with no tenant should see no rows, got {repr leaked}"
+              (leaked == .ok #[])
+          let forged ← Async.block (forAcme.statement (add "globex" "forged"))
+          check s!"an insert for another tenant should be refused, got {repr forged}"
+              (match forged with
+              | .error _ => true
+              | .ok _ => false)
+          let stolen ←
+            Async.block
+                (forAcme.statement
+                  ⟨"update espal_test_tenants set name = 'stolen' where tenant = 'globex' \
+                    returning name",
+                    #[]⟩)
+          check s!"an update of another tenant's rows should match none, got {repr stolen}"
+              (stolen == .ok #[])
+          let wrote ← Async.block (forAcme.query (add "acme" "a4"))
+          check s!"a write on a tenant's read-only session should be refused, got {repr wrote}"
+              (match wrote with
+              | .error _ => true
+              | .ok _ => false)
+          -- Requests for two tenants interleave on one session, and each sees its own rows.
+          let mixed ←
+            (List.range 40).mapM fun i =>
+                IO.asTask (Async.block ((if i % 2 == 0 then forAcme else forGlobex).query names))
+          for (task, i) in mixed.zipIdx do
+            let got ← IO.ofExcept (← IO.wait task)
+            let want : Answer :=
+              .ok
+                (if i % 2 == 0 then #[#[some "a1"], #[some "a2"]]
+                else #[#[some "g1"], #[some "g2"]])
+            check s!"interleaved request {i} should see its own tenant's rows, got {repr got}"
+                (got == want) :
+          IO Unit).toBaseIO
+  shared.close
+  if let .error error := isolated then
+    throw (IO.userError s!"the tenant check failed: {error}")
+  let rows ← read ⟨"select count(*) from espal_test_tenants", #[]⟩
+  -- The test's own session has no tenant, so a policy shows it no rows unless its role is exempt.
+  let visible := if exempt == #[#[some "t"]] then "4" else "0"
+  check s!"the test's own session should count {visible} rows, got {repr rows}"
+      (rows == #[#[some visible]])
+  discard <| run ⟨"drop table espal_test_tenants", #[]⟩
   -- An update that states the version it read wins against the others that read the same one.
   discard <| run ⟨"drop table if exists espal_test_versions", #[]⟩
   discard <|
