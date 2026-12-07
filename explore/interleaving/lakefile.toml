@@ -1,0 +1,11 @@
+name = "interleaving"
+defaultTargets = ["Interleaving", "Statements"]
+
+[leanOptions]
+autoImplicit = false
+
+[[lean_lib]]
+name = "Interleaving"
+
+[[lean_lib]]
+name = "Statements"
