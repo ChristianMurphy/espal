@@ -591,6 +591,79 @@ def checks (pool : Pool) : IO Unit := do
   check s!"the test's own session should count {visible} rows, got {repr rows}"
       (rows == #[#[some visible]])
   discard <| run ⟨"drop table espal_test_tenants", #[]⟩
+  -- `once` relies on how Postgres orders two transactions that insert one key. The second waits
+  -- for the first. It is refused if the first commits, and it goes ahead if the first rolls back.
+  let some waited := IdempotencyKey.ofString? "orders.pay" "attempt-6"
+    | throw (IO.userError "a short key should be accepted")
+  let some freed := IdempotencyKey.ofString? "orders.pay" "attempt-7"
+    | throw (IO.userError "a short key should be accepted")
+  let first ← Pool.connect pool.conninfo (size := 1)
+  let second ← Pool.connect pool.conninfo (size := 1)
+  let third ← Pool.connect pool.conninfo (size := 1)
+  let on (session : Pool) (sql : String) : IO Answer :=
+    Async.block (session.database.statement ⟨sql, #[]⟩)
+  let send (session : Pool) (key : IdempotencyKey) : IO Answer :=
+    Async.block (session.database.statement key.statement)
+  -- Whether some session waits for a lock, asked until it does or forty tries pass.
+  let waits : IO Bool := do
+    for _ in List.range 40 do
+      let rows ← read ⟨"select count(*) from pg_locks where not granted", #[]⟩
+      if rows != #[#[some "0"]] then
+        return true
+      discard <| read ⟨"select pg_sleep(0.025)", #[]⟩
+    return false
+  let ordered ←
+    (do
+          let refusedByKey (answer : Answer) : Bool :=
+            answer == .error (.unique IdempotencyKey.constraint)
+          discard <| on first "begin"
+          let held ← send first waited
+          check s!"the first insert of a key should succeed, got {repr held}" (held == .ok #[])
+          discard <| on second "begin"
+          let blocked ← IO.asTask (send second waited)
+          check "a second insert of an uncommitted key should wait" (← waits)
+          check "a waiting insert should not have an answer yet" !(← IO.hasFinished blocked)
+          discard <| on first "commit"
+          let refused ← IO.ofExcept (← IO.wait blocked)
+          check s!"the waiting insert should be refused after a commit, got {repr refused}"
+              (refusedByKey refused)
+          discard <| on second "rollback"
+          discard <| on first "begin"
+          let held ← send first freed
+          check s!"the first insert of another key should succeed, got {repr held}"
+              (held == .ok #[])
+          discard <| on second "begin"
+          let blocked ← IO.asTask (send second freed)
+          check "a second insert of the other key should wait" (← waits)
+          discard <| on first "rollback"
+          let went ← IO.ofExcept (← IO.wait blocked)
+          check s!"the waiting insert should succeed after a rollback, got {repr went}"
+              (went == .ok #[])
+          -- The second transaction still holds the key, so a third waits for it in turn.
+          discard <| on third "begin"
+          let late ← IO.asTask (send third freed)
+          check "a third insert should wait for the new holder" (← waits)
+          discard <| on second "commit"
+          let refused ← IO.ofExcept (← IO.wait late)
+          check s!"the third insert should be refused after the commit, got {repr refused}"
+              (refusedByKey refused)
+          discard <| on third "rollback"
+          let again ← send third freed
+          check s!"an insert of a committed key should be refused at once, got {repr again}"
+              (refusedByKey again) :
+          IO Unit).toBaseIO
+  first.close
+  second.close
+  third.close
+  if let .error error := ordered then
+    throw (IO.userError s!"the key ordering check failed: {error}")
+  let kept ←
+    read
+        ⟨"select key from espal_idempotency_keys where key in ('attempt-6', 'attempt-7') \
+        order by key",
+          #[]⟩
+  check s!"each key should be committed once, got {repr kept}"
+      (kept == #[#[some "attempt-6"], #[some "attempt-7"]])
   -- An update that states the version it read wins against the others that read the same one.
   discard <| run ⟨"drop table if exists espal_test_versions", #[]⟩
   discard <|

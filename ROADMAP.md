@@ -345,7 +345,7 @@ A handler gets the key by taking an argument of type `IdempotencyKey`. The `api`
 
 `keys_nodup` shows that no run of any program commits one key twice. `once_fresh`, `once_repeated` and `once_error` say what one `once` does. A refused write records no key, so the client can try again. `costs_once` counts the key's own statement against the [statement budget](#statement-budget), and a `GET` row refuses a handler that calls `once`.
 
-These theorems describe the `World` that tests and proofs run against. On Postgres the key is a row under a unique constraint, sent before the write [in one transaction](#writes-take-effect-together). `lake exe postgres-test` checks that against a real server, where twenty requests race on one key and one of them writes.
+These theorems describe the `World` that tests and proofs run against. On Postgres the key is a row under a unique constraint, sent before the write [in one transaction](#writes-take-effect-together). `lake exe postgres-test` checks that against a real server, where twenty requests race on one key and one of them writes. It also steps two transactions through one key by hand. The second insert waits for the first. It is refused when the first commits, and it goes ahead when the first rolls back.
 
 The guarantee has these gaps:
 
