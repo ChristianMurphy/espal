@@ -9,13 +9,27 @@ prefix="$(lean --print-prefix)"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-for sanitizer in address,undefined thread; do
+# ThreadSanitizer can't see Lean's allocator reuse freed memory, so `c/tsan.supp` drops the
+# reports that follow from it.
+export TSAN_OPTIONS="suppressions=$PWD/c/tsan.supp"
+
+build() {
+  local sanitizer="$1" name="$2"
+  shift 2
   cc -g -O1 -fsanitize="$sanitizer" -fno-omit-frame-pointer -Wall -Werror \
-    -I "$prefix/include" -I "$(pg_config --includedir)" \
-    ../packages/espal-postgres/c/pq.c c/pq_stress.c \
+    -I "$prefix/include" -I "$(pg_config --includedir)" "$@" \
     -L "$prefix/lib/lean" -Wl,-rpath,"$prefix/lib/lean" -lleanshared \
     "$(pg_config --libdir)/libpq.so" -lpthread \
-    -o "$out/pq_stress"
+    -o "$out/$name"
+}
+
+for sanitizer in address,undefined thread; do
+  build "$sanitizer" pq_stress ../packages/espal-postgres/c/pq.c c/pq_stress.c
   echo "pq_stress with -fsanitize=$sanitizer"
   "$out/pq_stress"
 done
+
+# The suppressions must cover the reuse that `c/lean_reuse.c` provokes on every run.
+build thread lean_reuse c/lean_reuse.c
+echo "lean_reuse with -fsanitize=thread"
+"$out/lean_reuse"
