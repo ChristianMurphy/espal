@@ -1,0 +1,6 @@
+# Lean's allocator reuses freed memory across threads, and its shared runtime isn't built with
+# ThreadSanitizer. The sanitizer then reports two objects at one address as a race.
+# `c/lean_reuse.c` shows this with no shared object. These lines drop a report whose access is
+# in Lean's object functions or runtime. Reports on the binding's own state stay.
+race:include/lean/lean.h
+race:libleanshared.so
