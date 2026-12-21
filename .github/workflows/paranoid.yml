@@ -62,7 +62,9 @@ jobs:
       # The nanoda that Lean 4.35.0 and 4.36.0 bundle overflows its stack on
       # `Json.Parser.stringStep.fun_cases_unfolding` from lean-json. The other checkers accept
       # that theorem. ammkrn/nanoda_lib#77 describes the cause, and leanprover/lean4#16290 asks
-      # Lean to bundle a nanoda with a stack setting. This step fails until one of them lands.
+      # Lean to bundle a nanoda with a stack setting. A larger stack doesn't help, since the
+      # recursion then uses all the memory. Until a fixed nanoda is bundled, this step warns on
+      # that one crash and fails on any other result. Remove the exception then.
       - name: Replay with nanoda
         if: ${{ !cancelled() }}
         run: |
@@ -77,7 +79,14 @@ jobs:
             "string_extension": true
           }
           EOF
-          "$LEAN_BIN/nanoda_bin" "$RUNNER_TEMP/nanoda.json"
+          status=0
+          "$LEAN_BIN/nanoda_bin" "$RUNNER_TEMP/nanoda.json" 2> "$RUNNER_TEMP/nanoda.err" || status=$?
+          cat "$RUNNER_TEMP/nanoda.err" >&2
+          if [ "$status" -eq 134 ] && grep -q "has overflowed its stack" "$RUNNER_TEMP/nanoda.err"; then
+            echo "::warning::nanoda overflowed its stack and checked nothing. See ammkrn/nanoda_lib#77."
+            exit 0
+          fi
+          exit "$status"
 
       - name: Replay with con-leche
         if: ${{ !cancelled() }}
