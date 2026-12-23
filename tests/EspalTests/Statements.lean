@@ -642,3 +642,80 @@ info: Espal.withIfMatch_error (head : Espal.Head) (next : Espal.IfMatch → Espa
 /-- info: 'Espal.withIfMatch_error' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.withIfMatch_error
+
+/--
+info: Espal.Interleaving.committed_unique {Attempt Key : Type} [DecidableEq Attempt] (key : Attempt → Key)
+  (s : Espal.Interleaving.State Attempt Key) (h : Espal.Interleaving.Reachable key s) (a b : Attempt)
+  (ha : s.phase a = Espal.Interleaving.Phase.committed) (hb : s.phase b = Espal.Interleaving.Phase.committed)
+  (same : key a = key b) : a = b
+-/
+#guard_msgs in
+#check Espal.Interleaving.committed_unique
+
+/--
+info: 'Espal.Interleaving.committed_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Interleaving.committed_unique
+
+/--
+info: Espal.Interleaving.repeated_committed {Attempt Key : Type} [DecidableEq Attempt] (key : Attempt → Key)
+  (s : Espal.Interleaving.State Attempt Key) (h : Espal.Interleaving.Reachable key s) (a : Attempt)
+  (ha : s.phase a = Espal.Interleaving.Phase.repeated) :
+  ∃ b, s.phase b = Espal.Interleaving.Phase.committed ∧ key b = key a
+-/
+#guard_msgs in
+#check Espal.Interleaving.repeated_committed
+
+/--
+info: 'Espal.Interleaving.repeated_committed' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Interleaving.repeated_committed
+
+/--
+info: Espal.Interleaving.holder_unique {Attempt Key : Type} [DecidableEq Attempt] (key : Attempt → Key)
+  (s : Espal.Interleaving.State Attempt Key) (h : Espal.Interleaving.Reachable key s) (a b : Attempt)
+  (ha : s.phase a = Espal.Interleaving.Phase.holding) (hb : s.phase b = Espal.Interleaving.Phase.holding)
+  (same : key a = key b) : a = b
+-/
+#guard_msgs in
+#check Espal.Interleaving.holder_unique
+
+/--
+info: 'Espal.Interleaving.holder_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Interleaving.holder_unique
+
+/--
+info: Espal.Interleaving.key_iff_committed {Attempt Key : Type} [DecidableEq Attempt] (key : Attempt → Key)
+  (s : Espal.Interleaving.State Attempt Key) (h : Espal.Interleaving.Reachable key s) (k : Key) :
+  s.keys k ↔ ∃ a, s.phase a = Espal.Interleaving.Phase.committed ∧ key a = k
+-/
+#guard_msgs in
+#check Espal.Interleaving.key_iff_committed
+
+/--
+info: 'Espal.Interleaving.key_iff_committed' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Interleaving.key_iff_committed
+
+section
+
+open Espal.Interleaving
+
+/-- The model isn't empty. Two attempts share a key, the first commits, and the second is then
+refused as a repeat. -/
+example :
+    ∃ s : State Bool Unit,
+      Reachable (fun _ => ()) s ∧ s.phase true = .committed ∧ s.phase false = .repeated := by
+  have held : Reachable (fun _ : Bool => ()) _ :=
+    .step _ _ .init (.hold State.init true (.inl rfl) (by simp [State.init]) (by simp [State.init]))
+  have done : Reachable (fun _ : Bool => ()) _ := .step _ _ held (.commit _ true (by simp [move]))
+  have refused : Reachable (fun _ : Bool => ()) _ :=
+    .step _ _ done (.refuse _ false (.inl (by simp [move, State.init])) (by simp))
+  exact ⟨_, refused, by simp [move], by simp [move]⟩
+
+end

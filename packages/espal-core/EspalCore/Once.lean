@@ -19,7 +19,8 @@ shows that no run of any program commits one key twice. `once_fresh`, `once_repe
 
 These theorems describe the `World` that tests and proofs run against. On Postgres the key is a
 row under a unique constraint, sent before `ss` in one transaction. `Once.ofBatch` reads the
-answer, and `lake exe postgres-test` checks two requests that race on one key.
+answer, and `lake exe postgres-test` checks two requests that race on one key. `Espal.Interleaving`
+models the transactions that interleave on that row.
 -/
 
 @[expose] public section

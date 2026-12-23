@@ -347,8 +347,11 @@ A handler gets the key by taking an argument of type `IdempotencyKey`. The `api`
 
 These theorems describe the `World` that tests and proofs run against. On Postgres the key is a row under a unique constraint, sent before the write [in one transaction](#writes-take-effect-together). `lake exe postgres-test` checks that against a real server, where twenty requests race on one key and one of them writes. It also steps two transactions through one key by hand. The second insert waits for the first. It is refused when the first commits, and it goes ahead when the first rolls back.
 
+`Espal.Interleaving` in `espal-core` models those steps for any number of attempts and keys. `committed_unique` shows that no order of the steps commits two attempts with one key. `repeated_committed` shows that an attempt is refused as a repeat only after an attempt with its key committed. The model takes Postgres's waiting on an uncommitted key as an assumption, which the test above checks.
+
 The guarantee has these gaps:
 
+- No theorem ties `once` to the steps of `Espal.Interleaving`. The model also makes no claim that an attempt ever finishes.
 - No theorem says that two rows of a table get different scopes. The `api` command refuses two rows with the same method and overlapping paths, and the scope is the row's method and path.
 - A test sends the header through the server and checks the key the handler gets. No proof covers that step.
 - A handler that takes a key requires it. An optional key is still to come.
