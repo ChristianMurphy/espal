@@ -58,10 +58,11 @@ def k2 : IdempotencyKey :=
 
 /-! ## Against a world -/
 
-/-! A new key takes effect with its statements, and is recorded. -/
+/-! A new key takes effect with its statements, and is recorded. The key's own statement takes the
+first answer, and its rows are left out. -/
 
 #guard
-  ((once k1 [order "a"]).eval { clock := 0, answers := [.ok #[#[some "7"]]] }) ==
+  ((once k1 [order "a"]).eval { clock := 0, answers := [.ok #[], .ok #[#[some "7"]]] }) ==
     (.ok (.fresh [#[#[some "7"]]]),
       { clock := 0, sent := [k1.statement, order "a"], written := [k1.statement, order "a"]
         committed := [k1.statement, order "a"], keys := [k1] })
@@ -82,10 +83,21 @@ def twice : Eff (Except DbError Once × Except DbError Once) := do
   return (first, second)
 
 #guard
-  (twice.eval { clock := 0, answers := [.error .deadlock, .ok #[]] }).1 ==
+  (twice.eval { clock := 0, answers := [.ok #[], .error .deadlock] }).1 ==
     (.error .deadlock, .ok (.fresh [#[]]))
 
-#guard (twice.eval { clock := 0, answers := [.error .deadlock, .ok #[]] }).2.keys == [k1]
+#guard (twice.eval { clock := 0, answers := [.ok #[], .error .deadlock] }).2.keys == [k1]
+
+/-! The key's own statement can be refused too. The write's statement then takes no answer. -/
+
+#guard
+  (twice.eval { clock := 0, answers := [.error .deadlock, .ok #[], .ok #[#[some "7"]]] }).1 ==
+    (.error .deadlock, .ok (.fresh [#[#[some "7"]]]))
+
+#guard
+  ((once k1 [order "a"]).eval { clock := 0, answers := [.error .deadlock, .ok #[]] }).2 ==
+    { clock := 0, answers := [.ok #[]], sent := [k1.statement, order "a"]
+      written := [k1.statement, order "a"] }
 
 /-! A retry after a success is a repeat, and the write is in effect once. -/
 
@@ -104,6 +116,19 @@ def twice : Eff (Except DbError Once × Except DbError Once) := do
     (.ok (.fresh []),
       { clock := 0, sent := [k1.statement], written := [k1.statement], committed := [k1.statement]
         keys := [k1] })
+
+/-! A key with no statements can still be refused, and is then not recorded. -/
+
+#guard
+  ((once k1 []).eval { clock := 0, answers := [.error .deadlock] }) ==
+    (.error .deadlock, { clock := 0, sent := [k1.statement], written := [k1.statement] })
+
+/-! A refusal that names the key's constraint stays a refusal for a key the world doesn't hold.
+Only a held key is a repeat. -/
+
+#guard
+  ((once k1 []).eval { clock := 0, answers := [.error (.unique IdempotencyKey.constraint)] }).1 ==
+    .error (.unique IdempotencyKey.constraint)
 
 /-! The theorems carry this to every program and every world. -/
 

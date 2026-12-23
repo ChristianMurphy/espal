@@ -30,21 +30,26 @@ namespace Espal
 open LeanLinq
 
 /-- What `once` does against a world. A key the world holds is a repeat that changes nothing. A
-new key runs its statements as a batch, and is recorded only when the batch is accepted. -/
+new key runs its own statement and then `ss` as one batch, and is recorded only when the batch is
+accepted. The key's statement takes the first answer, so the world can refuse it. -/
 @[simp]
 theorem Eff.eval_once (key : IdempotencyKey) (ss : List Statement) (world : World) :
     (once key ss).eval world =
-      (if world.keys.contains key then .ok .repeated else (batch ss world.answers).1.map .fresh,
+      (if world.keys.contains key then .ok .repeated
+        else (batch (key.statement :: ss) world.answers).1.map (.fresh ·.tail),
         { world with
-          answers := if world.keys.contains key then world.answers else (batch ss world.answers).2
+          answers :=
+            if world.keys.contains key then world.answers
+            else (batch (key.statement :: ss) world.answers).2
           sent := world.sent ++ key.statement :: ss
           written := world.written ++ key.statement :: ss
           committed :=
-            if !world.keys.contains key && (batch ss world.answers).1.isOk then
+            if !world.keys.contains key && (batch (key.statement :: ss) world.answers).1.isOk then
               world.committed ++ key.statement :: ss
             else world.committed
           keys :=
-            if !world.keys.contains key && (batch ss world.answers).1.isOk then world.keys ++ [key]
+            if !world.keys.contains key && (batch (key.statement :: ss) world.answers).1.isOk then
+              world.keys ++ [key]
             else world.keys }) :=
   rfl
 
@@ -66,12 +71,13 @@ theorem once_fresh (key : IdempotencyKey) (ss : List Statement) (world : World) 
       ((once key ss).eval world).2.keys = world.keys ++ [key] := by
   by_cases hk : key ∈ world.keys
   · simp [hk] at h
-  · cases hb : (batch ss world.answers).1 with
+  · cases hb : (batch (key.statement :: ss) world.answers).1 with
     | error e => simp [hk, hb, Except.map] at h
     | ok got =>
-      have hrows : got = rows := by simpa [hk, hb, Except.map] using h
+      have hrows : got.tail = rows := by simpa [hk, hb, Except.map] using h
+      have hlen := batch_length (key.statement :: ss) world.answers got hb
       exact
-        ⟨hk, hrows ▸ batch_length ss world.answers got hb, by
+        ⟨hk, by simp [← hrows, hlen], by simp [hk, hb, Except.isOk, Except.toBool], by
           simp [hk, hb, Except.isOk, Except.toBool]⟩
 
 /-- A refused write takes no effect and records no key, so the client may try again. -/
@@ -81,7 +87,7 @@ theorem once_error (key : IdempotencyKey) (ss : List Statement) (world : World) 
       ((once key ss).eval world).2.keys = world.keys := by
   by_cases hk : key ∈ world.keys
   · simp [hk] at h
-  · cases hb : (batch ss world.answers).1 with
+  · cases hb : (batch (key.statement :: ss) world.answers).1 with
     | error _ => simp [hb, Except.isOk, Except.toBool]
     | ok got => simp [hk, hb, Except.map] at h
 
