@@ -30,6 +30,9 @@ missing row alike.
 `If-Match` compares tags character by character (RFC 9110, section 8.8.3.2). A weak tag, a tag
 that isn't a version, and a version with leading zeros are well formed and match nothing. A tag
 has one spelling, which `ETag.parse?_toString` and `ETag.toString_of_parse?` show.
+
+`EspalCore.IfNoneMatch` covers `If-None-Match`, which answers `304` to a read and guards a write
+to an absent row.
 -/
 
 @[expose] public section

@@ -768,3 +768,122 @@ info: 'Espal.Interleaving.Reachable.run' depends on axioms: [propext, Classical.
 -/
 #guard_msgs in
 #print axioms Espal.Interleaving.Reachable.run
+
+/--
+info: Espal.IfNoneMatch.parse?_toString (tag : Espal.ETag) :
+  Espal.IfNoneMatch.parse? tag.toString = some (Espal.IfNoneMatch.versions [tag.version])
+-/
+#guard_msgs in
+#check Espal.IfNoneMatch.parse?_toString
+
+/--
+info: 'Espal.IfNoneMatch.parse?_toString' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.IfNoneMatch.parse?_toString
+
+/--
+info: Espal.IfNoneMatch.parse?_weak (tag : Espal.ETag) :
+  Espal.IfNoneMatch.parse? ("W/" ++ tag.toString) = some (Espal.IfNoneMatch.versions [tag.version])
+-/
+#guard_msgs in
+#check Espal.IfNoneMatch.parse?_weak
+
+/--
+info: 'Espal.IfNoneMatch.parse?_weak' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.IfNoneMatch.parse?_weak
+
+/--
+info: Espal.Reply.conditional_nil (reply : Espal.Reply) : Espal.Reply.conditional [] reply = reply
+-/
+#guard_msgs in
+#check Espal.Reply.conditional_nil
+
+/--
+info: 'Espal.Reply.conditional_nil' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Reply.conditional_nil
+
+/--
+info: Espal.Reply.conditional_status (values : List String) (reply : Espal.Reply) (h : reply.status ≠ 200) :
+  Espal.Reply.conditional values reply = reply
+-/
+#guard_msgs in
+#check Espal.Reply.conditional_status
+
+/--
+info: 'Espal.Reply.conditional_status' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Reply.conditional_status
+
+/--
+info: Espal.Reply.conditional_tagged {α : Type} [Espal.ToReply α] (values : List String) (tagged : Espal.Tagged α)
+  (seen : Espal.IfNoneMatch) (ok : (Espal.toReply tagged.value).status = 200) (sent : values ≠ [])
+  (h : Espal.IfNoneMatch.parse? (", ".intercalate values) = some seen) :
+  Espal.Reply.conditional values (Espal.toReply tagged) =
+    if seen.matches tagged.tag.version = true then (Espal.toReply tagged).notModified else Espal.toReply tagged
+-/
+#guard_msgs in
+#check Espal.Reply.conditional_tagged
+
+/--
+info: 'Espal.Reply.conditional_tagged' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Reply.conditional_tagged
+
+/--
+info: Espal.Reply.conditional_bad {α : Type} [Espal.ToReply α] (values : List String) (tagged : Espal.Tagged α)
+  (ok : (Espal.toReply tagged.value).status = 200) (sent : values ≠ [])
+  (h : Espal.IfNoneMatch.parse? (", ".intercalate values) = none) :
+  Espal.Reply.conditional values (Espal.toReply tagged) =
+    Espal.Reply.badHeader "if-none-match" "The value must be * or a list of entity tags."
+-/
+#guard_msgs in
+#check Espal.Reply.conditional_bad
+
+/--
+info: 'Espal.Reply.conditional_bad' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Reply.conditional_bad
+
+/--
+info: Espal.IfAbsent.ofHeader_eq_ok (values : List String) (mark : Espal.IfAbsent) :
+  Espal.IfAbsent.ofHeader values = Except.ok mark ↔
+    values ≠ [] ∧ Espal.IfNoneMatch.parse? (", ".intercalate values) = some Espal.IfNoneMatch.any
+-/
+#guard_msgs in
+#check Espal.IfAbsent.ofHeader_eq_ok
+
+/--
+info: 'Espal.IfAbsent.ofHeader_eq_ok' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.IfAbsent.ofHeader_eq_ok
+
+/--
+info: Espal.withIfAbsent_ok (head : Espal.Head) (next : Espal.IfAbsent → Espal.Eff Espal.Reply) (mark : Espal.IfAbsent)
+  (h : Espal.IfAbsent.ofHeader head.ifNoneMatch = Except.ok mark) : Espal.withIfAbsent head next = next mark
+-/
+#guard_msgs in
+#check Espal.withIfAbsent_ok
+
+/-- info: 'Espal.withIfAbsent_ok' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.withIfAbsent_ok
+
+/--
+info: Espal.withIfAbsent_error (head : Espal.Head) (next : Espal.IfAbsent → Espal.Eff Espal.Reply) (reply : Espal.Reply)
+  (h : Espal.IfAbsent.ofHeader head.ifNoneMatch = Except.error reply) : Espal.withIfAbsent head next = pure reply
+-/
+#guard_msgs in
+#check Espal.withIfAbsent_error
+
+/-- info: 'Espal.withIfAbsent_error' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.withIfAbsent_error

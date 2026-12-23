@@ -13,6 +13,7 @@ import EspalTests.Budget
 import EspalTests.ETag
 import EspalTests.Effect
 import EspalTests.HttpPath
+import EspalTests.IfNoneMatch
 import EspalTests.Json
 import EspalTests.JsonDecimal
 import EspalTests.JsonDerive

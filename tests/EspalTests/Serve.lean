@@ -11,7 +11,7 @@ its captures, its query parameters and its body. Any other request gets `404 Not
 its problem, and a body over the limit gets `413`. A handler's statements go to the database
 function the server was given, and a failing run gets `500`. A known path under another method gets `405`,
 and a body that doesn't declare JSON gets `415`. An `Idempotency-Key` header reaches a handler that takes a key, whatever
-the letter case of its name, and a request with no such header or with two gets `400`. `If-Match` lines reach a handler that takes an `IfMatch`
+the letter case of its name, and a request with no such header or with two gets `400`. `If-None-Match` lines reach a `GET` row's check and a handler that takes an `IfAbsent`. `If-Match` lines reach a handler that takes an `IfMatch`
 as one list, and a request without the header gets `428`.
 -/
 
@@ -48,8 +48,16 @@ def keyed (_ : Public) (key : IdempotencyKey) : Text :=
 def guarded (_ : Public) (allowed : IfMatch) : Text :=
   allowed.param
 
+def tagged (_ : Public) : Tagged Text :=
+  ⟨⟨7⟩, "seven"⟩
+
+def fresh (_ : Public) (_ : IfAbsent) : Text :=
+  "fresh"
+
 api Bench where
   POST "/guarded" => guarded
+  GET "/tagged" => tagged
+  POST "/fresh" => fresh
   POST "/keyed" => keyed
   GET "/count" => userCount
   GET "/clock" => clock
@@ -251,3 +259,40 @@ def postWith (target : String) (headers : List (String × String)) : IO (Status 
         (status == .preconditionRequired)
     let (status, _) ← postWith "/guarded" [("if-match", "nonsense")]
     check s!"a malformed If-Match should get 400, got {repr status}" (status == .badRequest)
+
+/-- What a `GET` for `target` with the `headers` is answered with. -/
+def getWith (target : String) (headers : List (String × String)) : IO (Status × String) := do
+  let uri ← parseTarget target
+  let body ← Async.block Body.empty
+  let builder :=
+    headers.foldl (init := Request.get uri) fun builder (name, value) =>
+      (builder.header? name value).getD builder
+  answer (builder.body body)
+
+#eval
+  show IO Unit from do
+    for (headers, status, text) in
+      [([], Status.ok, "seven"), ([("if-none-match", "\"7\"")], .notModified, ""),
+        ([("If-None-Match", "W/\"7\"")], .notModified, ""),
+        ([("if-none-match", "\"6\""), ("if-none-match", "\"7\"")], .notModified, ""),
+        ([("if-none-match", "*")], .notModified, ""),
+        ([("if-none-match", "\"6\"")], .ok, "seven")] do
+      let result ← getWith "/tagged" headers
+      check s!"{repr headers} should get {repr (status, text)}, got {repr result}"
+          (result == (status, text))
+    let (status, _) ← getWith "/tagged" [("if-none-match", "nonsense")]
+    check s!"a malformed If-None-Match should get 400, got {repr status}" (status == .badRequest)
+    let (status, text) ← getWith "/plaintext" [("if-none-match", "nonsense")]
+    check s!"a reply without a tag should ignore the header, got {repr (status, text)}"
+        (status == .ok)
+
+#eval
+  show IO Unit from do
+    let result ← postWith "/fresh" [("if-none-match", "*")]
+    check s!"If-None-Match: * should reach the handler, got {repr result}"
+        (result == (.ok, "fresh"))
+    let (status, _) ← postWith "/fresh" []
+    check s!"a write without If-None-Match should get 428, got {repr status}"
+        (status == .preconditionRequired)
+    let (status, _) ← postWith "/fresh" [("if-none-match", "\"7\"")]
+    check s!"a list of tags on a write should get 400, got {repr status}" (status == .badRequest)

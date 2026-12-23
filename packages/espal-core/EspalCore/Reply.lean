@@ -55,6 +55,8 @@ structure Head where
   idempotencyKeys : List String := []
   /-- Every value of the `If-Match` header, in the order the request sent them. -/
   ifMatch : List String := []
+  /-- Every value of the `If-None-Match` header, in the order the request sent them. -/
+  ifNoneMatch : List String := []
   deriving Inhabited, Repr
 
 /-- What a route does once its path matched. -/

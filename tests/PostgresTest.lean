@@ -77,8 +77,32 @@ def bump (_ : Public) (name : String) (allowed : IfMatch) :
   | none =>
     throw {}
 
+/-- The row's tag, read from its version. -/
+@[budget 1]
+def readVersion (_ : Public) (name : String) : Handler (Tagged Text) := do
+  let rows ← query ⟨"select version from espal_test_versions where name = $1", #[name]⟩
+  return ⟨⟨((rows[0]? >>= (·[0]?)).join.bind natOfDigits?).getD 0⟩, "read"⟩
+
+/-- Creates the row at version 1 unless it exists. A statement that returns no row found it
+present. -/
+@[budget 1]
+def createVersion (_ : Public) (name : String) (_ : IfAbsent) :
+    Fails PreconditionFailed (Tagged Text) := do
+  let rows ←
+    statement
+        ⟨"insert into espal_test_versions values ($1, 1) on conflict (name) do nothing \
+          returning version",
+          #[name]⟩
+  match (rows[0]? >>= (·[0]?)).join.bind natOfDigits? with
+  | some version =>
+    return ⟨⟨version⟩, "created"⟩
+  | none =>
+    throw {}
+
 api Items where
   PUT "/versions/:name" => bump
+  GET "/versions/:name" => readVersion
+  POST "/versions/:name" => createVersion
   POST "/once/:name" => addOnce
   GET "/items" => listItems
   POST "/items/:name" => addItem
@@ -86,7 +110,8 @@ api Items where
 
 /-- The status and body of `Items`' answer to a request, served with `database`. -/
 def request (database : Database) (method : Std.Http.Method) (path : List String)
-    (keys : List String := []) (ifMatch : List String := []) : IO (Option (UInt16 × String)) := do
+    (keys : List String := []) (ifMatch : List String := []) (ifNoneMatch : List String := []) :
+    IO (Option (UInt16 × String)) := do
   match Items.reply? method path [] {} .empty with
   | none =>
     return none
@@ -96,7 +121,10 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
       match endpoint with
       | .noBody run =>
         match
-          ← (Async.block ((run [] { idempotencyKeys := keys, ifMatch }).run database)).toBaseIO with
+          ←
+            (Async.block
+                  ((run [] { idempotencyKeys := keys, ifMatch, ifNoneMatch }).run
+                    database)).toBaseIO with
         | .ok reply =>
           return some (reply.status, (String.fromUTF8? reply.body).getD "")
         | .error _ =>
@@ -704,6 +732,47 @@ def checks (pool : Pool) : IO Unit := do
       ((bare.map (·.1)) == some 428)
   let rows ← read ⟨"select version from espal_test_versions where name = 'note'", #[]⟩
   check s!"the row should be at version 4, got {repr rows}" (rows == #[#[some "4"]])
+  -- A read that states the version it holds gets 304 with no body, and another version gets the row.
+  let same ← request database .get ["versions", "note"] (ifNoneMatch := ["\"4\""])
+  check s!"a read at the held version should get 304 with no body, got {repr same}"
+      (same == some (304, ""))
+  let weak ← request database .get ["versions", "note"] (ifNoneMatch := ["W/\"4\""])
+  check s!"a weak tag should match on a read, got {repr weak}" (weak == some (304, ""))
+  let older ← request database .get ["versions", "note"] (ifNoneMatch := ["\"3\""])
+  check s!"a read at an older version should get the row, got {repr older}"
+      (older == some (200, "read"))
+  let plain ← request database .get ["versions", "note"]
+  check s!"a read without the header should get the row, got {repr plain}"
+      (plain == some (200, "read"))
+  -- One of several inserts of one row wins, and the others find it present.
+  let creators ←
+    (List.range 20).mapM fun _ =>
+        IO.asTask (request database .post ["versions", "new"] (ifNoneMatch := ["*"]))
+  let mut created := 0
+  let mut present := 0
+  for task in creators do
+    match ← IO.ofExcept (← IO.wait task) with
+    | some (200, _) =>
+      created := created + 1
+    | some (412, _) =>
+      present := present + 1
+    | other =>
+      throw (IO.userError s!"a racing insert got {repr other}")
+  check s!"one insert should win and nineteen get 412, got {created} and {present}"
+      (created == 1 && present == 19)
+  let again ← request database .post ["versions", "note"] (ifNoneMatch := ["*"])
+  check s!"an insert of a present row should get 412, got {repr again}"
+      ((again.map (·.1)) == some 412)
+  let rows ← read ⟨"select version from espal_test_versions where name = 'note'", #[]⟩
+  check s!"a refused insert should leave the row at version 4, got {repr rows}"
+      (rows == #[#[some "4"]])
+  let bare ← request database .post ["versions", "other"]
+  check s!"an insert without If-None-Match should get 428, got {repr bare}"
+      ((bare.map (·.1)) == some 428)
+  let tags ← request database .post ["versions", "other"] (ifNoneMatch := ["\"1\""])
+  check s!"an insert that lists tags should get 400, got {repr tags}" ((tags.map (·.1)) == some 400)
+  let rows ← read ⟨"select count(*) from espal_test_versions", #[]⟩
+  check s!"two rows should exist, got {repr rows}" (rows == #[#[some "2"]])
   discard <| run ⟨"drop table espal_test_versions", #[]⟩
   discard <| run ⟨"drop table espal_idempotency_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_orders", #[]⟩

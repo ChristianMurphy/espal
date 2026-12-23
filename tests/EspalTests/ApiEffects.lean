@@ -84,7 +84,7 @@ def get (path : List String) (query : Query) (world : World) : Option (UInt16 ×
 info: ApiEffectsTests.Game.linkTo_stamp (sides : Nat) (head : Head) (bytes : ByteArray) :
   Option.map (fun m => m.snd.reply (linkTo stamp sides).query head bytes)
       (matchTable Game.routes Std.Http.Method.get (linkTo stamp sides).path) =
-    some ((Endpoint.ofValue (stamp { } sides)).reply [] head bytes)
+    some ((Endpoint.ofRead (stamp { } sides)).reply [] head bytes)
 -/
 #guard_msgs in
 #check Game.linkTo_stamp
@@ -98,6 +98,6 @@ example (sides : Nat) (world : World) :
       (Game.linkTo_stamp sides {} .empty)
   simp only [Option.map_map] at h
   refine Eq.trans h ?_
-  simp [Endpoint.ofValue, ToAnswer.answer, stamp, Eff.eval_bind]
+  simp [Endpoint.ofRead, ToAnswer.answer, stamp, Eff.eval_bind]
 
 end ApiEffectsTests
