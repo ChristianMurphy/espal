@@ -102,7 +102,8 @@ info: ApiQueryTests.Site.pathTo_rows :
   matchTable Site.routes Std.Http.Method.get (pathTo rows) =
     some
       ({ method := Std.Http.Method.get, segs := [PathSeg.lit "queries" ⋯] },
-        Endpoint.noBody fun query head => withQuery query "queries" fun queries => ToAnswer.answer (rows { } queries))
+        Endpoint.noBody fun query head =>
+          withIfNoneMatch head (withQuery query "queries" fun queries => ToAnswer.answer (rows { } queries)))
 -/
 #guard_msgs in
 #check Site.pathTo_rows
@@ -126,7 +127,7 @@ info: ApiQueryTests.Site.pathTo_rows :
 info: ApiQueryTests.Site.linkTo_search (q : String) (page : Nat) (exact : Option Bool) (head : Head) (bytes : ByteArray) :
   Option.map (fun m => m.snd.reply (linkTo search q page exact).query head bytes)
       (matchTable Site.routes Std.Http.Method.get (linkTo search q page exact).path) =
-    some ((Endpoint.ofValue (search { } q page exact)).reply [] head bytes)
+    some ((Endpoint.ofRead (search { } q page exact)).reply [] head bytes)
 -/
 #guard_msgs in
 #check Site.linkTo_search
@@ -209,7 +210,7 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 info: ApiQueryTests.Odd.linkTo_echoBytes (bytes : Nat) (contentType : String) (head : Head) (bytes' : ByteArray) :
   Option.map (fun m => m.snd.reply (linkTo echoBytes bytes contentType).query head bytes')
       (matchTable Odd.routes Std.Http.Method.get (linkTo echoBytes bytes contentType).path) =
-    some ((Endpoint.ofValue (echoBytes { } bytes contentType)).reply [] head bytes')
+    some ((Endpoint.ofRead (echoBytes { } bytes contentType)).reply [] head bytes')
 -/
 #guard_msgs in
 #check Odd.linkTo_echoBytes

@@ -69,14 +69,14 @@ info: Bench.pathTo_showPost (slug : String) (id : Nat) (h_slug : unlinkable slug
           segs :=
             [PathSeg.lit "users" ⋯, PathSeg.capture "id" CaptureKind.nat, PathSeg.lit "posts" ⋯,
               PathSeg.capture "slug" CaptureKind.string] },
-        Endpoint.ofValue (showPost { } slug id))
+        Endpoint.ofRead (showPost { } slug id))
 -/
 #guard_msgs in
 #check Bench.pathTo_showPost
 
 example (id : Nat) :
     (matchTable Bench.routes .get (pathTo showUser id)).map (·.2) =
-      some (.ofValue (showUser {} id)) := by
+      some (.ofRead (showUser {} id)) := by
   rw [Bench.pathTo_showUser]
   rfl
 

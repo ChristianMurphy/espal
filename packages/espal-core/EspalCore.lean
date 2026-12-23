@@ -12,6 +12,7 @@ public import EspalCore.ETag
 public import EspalCore.Effect
 public import EspalCore.EffectRun
 public import EspalCore.Handler
+public import EspalCore.IfNoneMatch
 public import EspalCore.Interleaving
 public import EspalCore.Linearizable
 public import EspalCore.Once

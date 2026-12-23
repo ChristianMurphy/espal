@@ -10,6 +10,7 @@ public import EspalCore.Budget
 public meta import EspalCore.Budget
 public import EspalCore.ETag
 public import EspalCore.Handler
+public import EspalCore.IfNoneMatch
 public import EspalCore.Reply
 public import EspalRoute.Table
 public meta import EspalRoute.Table
@@ -32,6 +33,9 @@ or a `String`. An argument of type `IdempotencyKey` reads the `Idempotency-Key` 
 scope made of the row's method and path, and only a POST, PUT or PATCH row takes one. A request
 without one usable key gets `400`. An argument of type `IfMatch` reads the `If-Match` header,
 and only a POST, PUT, PATCH or DELETE row takes one. A request without the header gets `428`.
+An argument of type `IfAbsent` reads `If-None-Match: *` in the same way, on a POST, PUT or PATCH
+row, and a handler takes one of the two. Every GET row's reply is checked against the request's
+`If-None-Match` header, and a tagged reply that matches becomes `304`.
 An argument with no capture of its name reads the query parameter of that name
 when its type has a `FromQuery` instance. At most one other argument is left, and it is the request
 body. Its type needs a `FromBody` instance, and only a POST, PUT or PATCH row takes one. The result type
@@ -228,6 +232,8 @@ private meta structure Row where
   key? : Option Name
   /-- The argument that the `If-Match` header fills, if the handler has one. -/
   ifMatch? : Option Name
+  /-- The `IfAbsent` argument that the `If-None-Match` header fills, if the handler has one. -/
+  ifAbsent? : Option Name
 
 /-- The last component of `n`, which names the declarations generated for it. -/
 private meta def lastComponent (n : Name) : String :=
@@ -270,6 +276,7 @@ private meta structure Signature where
   body? : Option Name
   key? : Option Name
   ifMatch? : Option Name
+  ifAbsent? : Option Name
 
 /-- Whether `cls type` has an instance. -/
 private meta def hasInstance (cls : Name) (type : Expr) : MetaM Bool := do
@@ -314,6 +321,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
     let mut body? : Option (Name × Expr) := none
     let mut key? : Option Name := none
     let mut ifMatch? : Option Name := none
+    let mut ifAbsent? : Option Name := none
     for decl in decls[1:] do
       if isLink decl then
         continue
@@ -346,6 +354,14 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
             fills.\nOnly a POST, PUT, PATCH or DELETE row takes one, and this row is \
             {methodText}."
         ifMatch? := some name
+      else if ← withReducible (isDefEq decl.type (mkConst ``Espal.IfAbsent)) then
+        if let some first := ifAbsent? then
+          throwError m!"handler `{shown}` takes `{first}` and `{name}` as `IfAbsent` values, and \
+            a request states one `If-None-Match` precondition."
+        unless ["POST", "PUT", "PATCH"].contains methodText do
+          throwError m!"handler `{shown}` takes `{name} : IfAbsent`, which the `If-None-Match` \
+            header fills.\nOnly a POST, PUT or PATCH row takes one, and this row is {methodText}."
+        ifAbsent? := some name
       else if ← hasInstance ``Espal.FromQuery decl.type then
         queries := queries.push name
         if ← hasLawfulQuery decl.type then
@@ -358,6 +374,9 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
           capture for either. A handler reads at most one argument from the request body."
       else
         body? := some (name, decl.type)
+    if let (some allowed, some mark) := (ifMatch?, ifAbsent?) then
+      throwError m!"handler `{shown}` takes `{allowed} : IfMatch` and `{mark} : IfAbsent`, and an \
+        `api` row checks one of the two headers."
     if let some (name, type) := body? then
       unless ["POST", "PUT", "PATCH"].contains methodText do
         throwError m!"handler `{shown}` takes `{name}`, but path `{path}` has no capture \
@@ -374,7 +393,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
         Return `Text` for plain text, or a type that derives `Json`."
     let sig : Signature :=
       { args := args.toList, callArgs := callArgs.toList, queries := queries.toList
-        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key?, ifMatch? }
+        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key?, ifMatch?, ifAbsent? }
     return sig
 
 /-- The syntax of `seg` as a `Routing.PathSeg` literal. -/
@@ -410,10 +429,13 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
   do
   let callArgs : Array Term := r.callArgs.toArray.map fun n => mkIdent n
   let call ← `($(mkCIdent r.handler) {} $callArgs*)
-  if r.queries.isEmpty && r.key?.isNone && r.ifMatch?.isNone then
+  if r.queries.isEmpty && r.key?.isNone && r.ifMatch?.isNone && r.ifAbsent?.isNone then
     match r.body? with
     | none =>
-      `(Espal.Endpoint.ofValue $call)
+      if r.methodText == "GET" then
+        `(Espal.Endpoint.ofRead $call)
+      else
+        `(Espal.Endpoint.ofValue $call)
     | some body =>
       `(Espal.Endpoint.ofBody fun $(funBinder (mkIdent body)) => $call)
   else
@@ -427,6 +449,10 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
       reply ← `(Espal.withQuery $query $(quote q.toString) fun $(funBinder (mkIdent q)) => $reply)
     if let some allowed := r.ifMatch? then
       reply ← `(Espal.withIfMatch $head fun $(funBinder (mkIdent allowed)) => $reply)
+    if let some mark := r.ifAbsent? then
+      reply ← `(Espal.withIfAbsent $head fun $(funBinder (mkIdent mark)) => $reply)
+    if r.methodText == "GET" then
+      reply ← `(Espal.withIfNoneMatch $head $reply)
     if let some key := r.key? then
       reply ← `(Espal.withKey $(quote r.scope) $head fun $(funBinder (mkIdent key)) => $reply)
     match r.body? with
@@ -545,7 +571,8 @@ elab_rules : command
         { ref := row, limit? := rowLimit?.map (·.getNat), methodText, method, path, handler, segs
           args := sig.args
           callArgs := sig.callArgs, queries := sig.queries, queryTypes? := sig.queryTypes?
-          body? := sig.body?, key? := sig.key?, ifMatch? := sig.ifMatch? }
+          body? := sig.body?, key? := sig.key?, ifMatch? := sig.ifMatch?
+          ifAbsent? := sig.ifAbsent? }
     -- The check `linksDisjoint` makes, run here so the error names both routes.
     let rowsArr := parsed
     for hj : j in [0:rowsArr.size] do
@@ -592,7 +619,8 @@ elab_rules : command
       let some queryTypes := r.queryTypes?
         | continue
       let linkArgs :=
-        r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch?
+        r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch? &&
+          some n != r.ifAbsent?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -690,7 +718,8 @@ elab_rules : command
       let some queryTypes := r.queryTypes?
         | continue
       let linkArgs :=
-        r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch?
+        r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch? &&
+          some n != r.ifAbsent?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -731,7 +760,8 @@ elab_rules : command
                 Espal.pathTo $handlerIdent $binderTerms* := rfl
             have hq : (Espal.linkTo $handlerIdent $linkTerms*).query = $queryTerm := rfl
             rw [hp, hq, $pathThm:ident $binderTerms* $hypTerms*]
-            simp [Espal.Endpoint.ofValue, Espal.Endpoint.ofBody, Espal.Endpoint.ofQueryBody,
+            simp [Espal.Endpoint.ofValue, Espal.Endpoint.ofRead, Espal.Endpoint.ofBody,
+              Espal.Endpoint.ofQueryBody,
               Espal.withQuery])
       elabCommand <| ← `(command|
         theorem $linkThm:ident $linkBinders:bracketedBinder* $linkableBinders:bracketedBinder*

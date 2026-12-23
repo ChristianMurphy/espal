@@ -375,12 +375,19 @@ The statement that writes also makes the check, so no other write can come betwe
 
 `lake exe postgres-test` checks the `where` clause against a real server. Twenty updates that state the same version race on one row, and one of them writes.
 
+A client that holds a row sends its tag in `If-None-Match` on the next `GET`. The `api` command checks every `GET` row's reply against the header, so a handler that returns a `Tagged` value needs no change. A `200` reply whose tag matches becomes `304` with the tag and no body, which `Reply.conditional_tagged` shows. The comparison is weak, as RFC 9110 requires, so `W/"7"` and `"7"` both match version 7, which `IfNoneMatch.parse?_weak` shows. A reply without a tag passes through, and a value that isn't `*` or a list of tags gets `400`.
+
+On a write, `If-None-Match: *` asks for the write only when the row doesn't exist. A handler reads it by taking an argument of type `IfAbsent`, on a `POST`, `PUT` or `PATCH` row, and inserts with `on conflict do nothing`. `IfAbsent.ofHeader_eq_ok` shows that the handler runs only for a request whose header is `*`. A request without the header gets `428`. `lake exe postgres-test` races twenty such inserts of one row, and one of them writes.
+
 The guarantee has these gaps:
 
 - No theorem ties a handler's SQL to the header. A handler that takes an `IfMatch` and leaves it out of its `where` clause overwrites newer versions. That proof needs the [model package](#packages) to write the update.
 - A property test covers a printed list of tags, and no proof does.
 - A test sends the header through the server, and no proof covers that step.
-- `If-None-Match`, weak tags on responses and `304` are still to come.
+- Weak tags on responses are still to come.
+- The `304` check runs after the handler, so it saves the response body and still makes the read. A handler can't yet skip the read from the header.
+- A write that takes `IfAbsent` accepts `*` only, and a list of tags on a write gets `400`. A handler takes `IfMatch` or `IfAbsent`, and none takes both. A handler that takes neither ignores `If-None-Match` on a write.
+- No theorem ties a handler's `insert` to `IfAbsent`. A handler that takes one and leaves out `on conflict do nothing` gets a unique refusal from the database.
 
 ### Every endpoint checks permission
 
