@@ -13,6 +13,7 @@ public import EspalCore.Effect
 public import EspalCore.EffectRun
 public import EspalCore.Handler
 public import EspalCore.Interleaving
+public import EspalCore.Linearizable
 public import EspalCore.Once
 public import EspalCore.Query
 public import EspalCore.ReadOnly

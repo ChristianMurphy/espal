@@ -349,9 +349,11 @@ These theorems describe the `World` that tests and proofs run against. On Postgr
 
 `Espal.Interleaving` in `espal-core` models those steps for any number of attempts and keys. `committed_unique` shows that no order of the steps commits two attempts with one key. `repeated_committed` shows that an attempt is refused as a repeat only after an attempt with its key committed. The model takes Postgres's waiting on an uncommitted key as an assumption, which the test above checks.
 
+`linearizable` ties the model to `once`. For every interleaving, some `World` gives each finished attempt the same ending when `once` runs the attempts one at a time, in the order they finished. That world then holds the keys the interleaving committed.
+
 The guarantee has these gaps:
 
-- No theorem ties `once` to the steps of `Espal.Interleaving`. The model also makes no claim that an attempt ever finishes.
+- `linearizable` picks the world's answers, and it compares how attempts end. It leaves out the rows of a fresh write and the error of a failed one. The model also makes no claim that an attempt ever finishes.
 - No theorem says that two rows of a table get different scopes. The `api` command refuses two rows with the same method and overlapping paths, and the scope is the row's method and path.
 - A test sends the header through the server and checks the key the handler gets. No proof covers that step.
 - A handler that takes a key requires it. An optional key is still to come.

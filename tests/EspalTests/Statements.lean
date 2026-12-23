@@ -719,3 +719,52 @@ example :
   exact ⟨_, refused, by simp [move], by simp [move]⟩
 
 end
+
+/--
+info: Espal.Interleaving.linearizable {Attempt : Type} [DecidableEq Attempt] (key : Attempt → Espal.IdempotencyKey)
+  (ss : Attempt → List Espal.Statement) (log : List (Attempt × Espal.Interleaving.Finish))
+  (s : Espal.Interleaving.State Attempt Espal.IdempotencyKey) (h : Espal.Interleaving.Run key log s) :
+  ∃ answers,
+    List.map Espal.Interleaving.Finish.ofAnswer
+          (Espal.Interleaving.replay key ss (List.map (fun x => x.fst) log) { clock := 0, answers := answers }).fst =
+        List.map (fun x => x.snd) log ∧
+      ∀ (k : Espal.IdempotencyKey),
+        k ∈
+            (Espal.Interleaving.replay key ss (List.map (fun x => x.fst) log)
+                  { clock := 0, answers := answers }).snd.keys ↔
+          s.keys k
+-/
+#guard_msgs in
+#check Espal.Interleaving.linearizable
+
+/--
+info: 'Espal.Interleaving.linearizable' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Interleaving.linearizable
+
+/--
+info: Espal.Interleaving.Run.reachable {Attempt Key : Type} [DecidableEq Attempt] (key : Attempt → Key)
+  (log : List (Attempt × Espal.Interleaving.Finish)) (s : Espal.Interleaving.State Attempt Key)
+  (h : Espal.Interleaving.Run key log s) : Espal.Interleaving.Reachable key s
+-/
+#guard_msgs in
+#check Espal.Interleaving.Run.reachable
+
+/-- info: 'Espal.Interleaving.Run.reachable' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.Interleaving.Run.reachable
+
+/--
+info: Espal.Interleaving.Reachable.run {Attempt Key : Type} [DecidableEq Attempt] (key : Attempt → Key)
+  (s : Espal.Interleaving.State Attempt Key) (h : Espal.Interleaving.Reachable key s) :
+  ∃ log, Espal.Interleaving.Run key log s
+-/
+#guard_msgs in
+#check Espal.Interleaving.Reachable.run
+
+/--
+info: 'Espal.Interleaving.Reachable.run' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Interleaving.Reachable.run
