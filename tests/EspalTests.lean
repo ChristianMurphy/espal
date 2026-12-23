@@ -21,6 +21,7 @@ import EspalTests.JsonDeriveParams
 import EspalTests.JsonDeriveRecursive
 import EspalTests.JsonProblem
 import EspalTests.JsonWire
+import EspalTests.Linearizable
 import EspalTests.LinkUrl
 import EspalTests.Lint
 import EspalTests.Once

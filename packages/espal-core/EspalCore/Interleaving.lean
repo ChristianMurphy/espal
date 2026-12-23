@@ -17,8 +17,8 @@ leads to. `committed_unique` shows that no order commits two attempts with one k
 
 The model assumes that Postgres makes an insert wait while another transaction holds the same
 unique key uncommitted. `lake exe postgres-test` steps real transactions through `block`,
-`refuse`, `hold`, `commit` and `abort` to check that. No theorem ties `once` to these steps, and
-the model makes no claim that an attempt ever finishes.
+`refuse`, `hold`, `commit` and `abort` to check that. `linearizable` in `EspalCore.Linearizable`
+ties these steps to `once`. The model makes no claim that an attempt ever finishes.
 -/
 
 @[expose] public section
