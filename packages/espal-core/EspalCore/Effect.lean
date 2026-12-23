@@ -368,16 +368,20 @@ def Op.answer : {β : Type} → Op β → World → β × World
         committed :=
           if (batch ss world.answers).1.isOk then world.committed ++ ss else world.committed })
   | _, .once key ss, world =>
-    (if world.keys.contains key then .ok .repeated else (batch ss world.answers).1.map .fresh,
+    (if world.keys.contains key then .ok .repeated
+      else (batch (key.statement :: ss) world.answers).1.map (.fresh ·.tail),
       { world with
-        answers := if world.keys.contains key then world.answers else (batch ss world.answers).2
+        answers :=
+          if world.keys.contains key then world.answers
+          else (batch (key.statement :: ss) world.answers).2
         sent := world.sent ++ key.statement :: ss, written := world.written ++ key.statement :: ss
         committed :=
-          if !world.keys.contains key && (batch ss world.answers).1.isOk then
+          if !world.keys.contains key && (batch (key.statement :: ss) world.answers).1.isOk then
             world.committed ++ key.statement :: ss
           else world.committed
         keys :=
-          if !world.keys.contains key && (batch ss world.answers).1.isOk then world.keys ++ [key]
+          if !world.keys.contains key && (batch (key.statement :: ss) world.answers).1.isOk then
+            world.keys ++ [key]
           else world.keys })
 
 /-- The result of a program with any index against `world`, and the world after it. -/
