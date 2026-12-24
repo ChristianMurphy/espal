@@ -17,7 +17,8 @@ public import Json.RoundTrip
 # JSON Web Tokens signed with HS384
 
 A token names who a request is from and whose rows it may touch. `Jwt.sign` writes one, and
-`Jwt.verify` reads one against a list of keys and the time in seconds.
+`Jwt.verify` reads one against a `Jwt.Rules` and the time in seconds. The rules hold the keys, the
+issuer and the audience.
 
 `verify` accepts the tokens of RFC 7519 that carry one exact header, `{"alg":"HS384","typ":"JWT"}`.
 It compares the header as text and never reads an algorithm from it. A token that names another
@@ -25,11 +26,14 @@ algorithm, or `none`, is refused as malformed, as is one with a `kid` or without
 
 The MAC is checked before the payload is parsed, so the JSON parser reads only bytes that a holder
 of a key signed. `Jwt.mac_of_verify` shows that every accepted token carries the MAC of its own
-header and payload under one of the keys. `Jwt.expires_of_verify` shows that none is accepted at
-or after its `exp`. `Jwt.verify_sign` shows that `verify` reads back what `sign` writes.
+header and payload under one of the keys, names the issuer and lists the audience.
+`Jwt.expires_of_verify` shows that none is accepted at or after its `exp`. `Jwt.verify_sign` shows
+that `verify` reads back what `sign` writes.
 
-A payload needs `sub` and `tenant` as text and `exp` as a whole number of seconds below `2 ^ 64`.
-`nbf` is honored when present. `aud` and `iss` aren't checked, and the clock gets no leeway.
+A payload needs `iss`, `sub` and `tenant` as text and `exp` as a whole number of seconds below
+`2 ^ 64`. Its `aud` is one text or a list of texts, as RFC 7519 allows. `iss` must equal the rules'
+issuer, and `aud` must hold the rules' audience. `nbf` is honored when present, and the clock gets
+no leeway.
 
 Several keys let an app replace one. It signs with the new key and lists both until the old
 tokens expire.
@@ -51,14 +55,27 @@ structure Claims where
   expires : UInt64
   deriving Repr
 
+/-- What `verify` holds a token to, and what `sign` writes into one. -/
+structure Rules where
+  /-- The keys whose MAC `verify` accepts. -/
+  keys : List Mac.Key
+  /-- Who signs the tokens, the `iss` claim. -/
+  issuer : String
+  /-- The service the tokens are for. A token's `aud` claim must hold it. -/
+  audience : String
+
 /-- Why `verify` refused a token. -/
 inductive Refusal where
   /-- The text isn't the header, a payload and a MAC in base64url. -/
   | malformed
   /-- No key gives the token's MAC. -/
   | forged
-  /-- The payload isn't a JSON object with `sub`, `tenant` and `exp`. -/
+  /-- The payload isn't a JSON object with `iss`, `aud`, `sub`, `tenant` and `exp`. -/
   | claims
+  /-- The token's `iss` isn't the rules' issuer. -/
+  | issuer
+  /-- The token's `aud` doesn't hold the rules' audience. -/
+  | audience
   /-- The time is before the token's `nbf`. -/
   | early
   /-- The time is at or after the token's `exp`. -/
@@ -89,11 +106,11 @@ def parts? (token : String) : Option (String × String) :=
     | '.' :: mac => some (String.ofList (rest.takeWhile (· != '.')), String.ofList mac)
     | _ => none
 
-/-- The claims as a JSON object. -/
-def Claims.toJson (claims : Claims) : Json :=
+/-- The payload `sign` writes, which is the rules' issuer and audience and then the claims. -/
+def Rules.toJson (rules : Rules) (claims : Claims) : Json :=
   .obj
-    #[("sub", .str claims.subject), ("tenant", .str claims.tenant.id),
-      ("exp", .num (Number.ofNat claims.expires.toNat))]
+    #[("iss", .str rules.issuer), ("aud", .str rules.audience), ("sub", .str claims.subject),
+      ("tenant", .str claims.tenant.id), ("exp", .num (Number.ofNat claims.expires.toNat))]
 
 /-- The parser's settings for a payload. A payload is read only after its MAC, so the number of
 digits has no limit. A repeated name is refused. -/
@@ -105,47 +122,68 @@ def seconds? : Json → Option Nat
   | .num n => n.toNat? 20
   | _ => none
 
-/-- The claims of a payload, and the second before which it is refused. -/
+/-- The audiences of an `aud` claim, which is one text or a list of texts. -/
+def audiences? : Json → Option (List String)
+  | .str one => some [one]
+  | .arr many =>
+    many.toList.mapM fun
+      | .str one => some one
+      | _ => none
+  | _ => none
+
+/-- What a payload says. -/
 structure Payload where
   /-- The claims. -/
   claims : Claims
+  /-- The `iss` claim. -/
+  issuer : String
+  /-- The `aud` claim. -/
+  audiences : List String
   /-- The `nbf` claim, or 0 when the payload has none. -/
   notBefore : Nat
 
-/-- Reads `sub`, `tenant`, `exp` and `nbf` from an object, and ignores every other name. -/
+/-- Reads `iss`, `aud`, `sub`, `tenant`, `exp` and `nbf` from an object, and ignores every other
+name. -/
 def Payload.ofJson? : Json → Option Payload
   | .obj fields =>
-    match findLast? fields "sub", findLast? fields "tenant",
-      (findLast? fields "exp").bind seconds? with
-    | some (.str subject), some (.str tenant), some expires =>
+    match findLast? fields "sub", findLast? fields "tenant", (findLast? fields "exp").bind seconds?,
+      findLast? fields "iss", (findLast? fields "aud").bind audiences? with
+    | some (.str subject), some (.str tenant), some expires, some (.str issuer), some audiences =>
       match Tenant.ofString? tenant, (findLast? fields "nbf").elim (some 0) seconds? with
       | some tenant, some notBefore =>
-        if expires < UInt64.size then some ⟨⟨subject, tenant, .ofNat expires⟩, notBefore⟩ else none
+        if expires < UInt64.size then
+          some ⟨⟨subject, tenant, .ofNat expires⟩, issuer, audiences, notBefore⟩
+        else none
       | _, _ => none
-    | _, _, _ => none
+    | _, _, _, _, _ => none
   | _ => none
 
 /-- Reads a payload's bytes as JSON and then as claims. -/
 def Payload.read? (payload : ByteArray) : Option Payload :=
   (parseBytes payload config).toOption.bind Payload.ofJson?
 
-/-- A token that carries `claims`, signed with `key`. -/
-def sign (key : Mac.Key) (claims : Claims) : String :=
-  signPayload key (compress claims.toJson).toUTF8
+/-- A token that carries `claims` with the rules' issuer and audience, signed with `key`. -/
+def sign (rules : Rules) (key : Mac.Key) (claims : Claims) : String :=
+  signPayload key (compress (rules.toJson claims)).toUTF8
 
-/-- The claims of `token` at the time `seconds`, when one of `keys` gives its MAC. -/
-def verify (keys : List Mac.Key) (seconds : Nat) (token : String) : Except Refusal Claims :=
+/-- The claims of `token` at the time `seconds`, when one of the rules' keys gives its MAC and the
+token names the rules' issuer and audience. -/
+def verify (rules : Rules) (seconds : Nat) (token : String) : Except Refusal Claims :=
   match parts? token with
   | none => .error .malformed
   | some (payload, mac) =>
     match Base64Url.decode? mac, Base64Url.decode? payload with
     | some macBytes, some payloadBytes =>
-      if keys.any fun key => sameBytes (key.mac (signingInput payload).toUTF8) macBytes then
+      if rules.keys.any fun key => sameBytes (key.mac (signingInput payload).toUTF8) macBytes then
         match Payload.read? payloadBytes with
         | none => .error .claims
         | some read =>
-          if seconds < read.notBefore then .error .early
-          else if seconds < read.claims.expires.toNat then .ok read.claims else .error .expired
+          if read.issuer ≠ rules.issuer then .error .issuer
+          else
+            if rules.audience ∉ read.audiences then .error .audience
+            else
+              if seconds < read.notBefore then .error .early
+              else if seconds < read.claims.expires.toNat then .ok read.claims else .error .expired
       else .error .forged
     | _, _ => .error .malformed
 
@@ -278,39 +316,44 @@ theorem seconds?_ofNat (n : Nat) (small : n < 10 ^ 20) :
     seconds? (.num (Number.ofNat n)) = some n :=
   Number.toNat?_ofNat (exponent_ofNat_le n small)
 
-theorem Payload.ofJson?_toJson (claims : Claims) :
-    Payload.ofJson? claims.toJson = some ⟨claims, 0⟩ := by
+theorem Payload.ofJson?_toJson (rules : Rules) (claims : Claims) :
+    Payload.ofJson? (rules.toJson claims) = some ⟨claims, rules.issuer, [rules.audience], 0⟩ := by
   have small : claims.expires.toNat < 10 ^ 20 := Nat.lt_trans claims.expires.toNat_lt (by decide)
-  simp [Payload.ofJson?, Claims.toJson, findLast?, seconds?_ofNat _ small, Tenant.ofString?,
-    claims.tenant.nonempty, claims.expires.toNat_lt]
+  simp [Payload.ofJson?, Rules.toJson, findLast?, audiences?, seconds?_ofNat _ small,
+    Tenant.ofString?, claims.tenant.nonempty, claims.expires.toNat_lt]
 
-theorem Payload.read?_toJson (claims : Claims) :
-    Payload.read? (compress claims.toJson).toUTF8 = some ⟨claims, 0⟩ := by
-  have parsed : parse (compress claims.toJson) config = .ok claims.toJson :=
+theorem Payload.read?_toJson (rules : Rules) (claims : Claims) :
+    Payload.read? (compress (rules.toJson claims)).toUTF8 =
+      some ⟨claims, rules.issuer, [rules.audience], 0⟩ := by
+  have parsed : parse (compress (rules.toJson claims)) config = .ok (rules.toJson claims) :=
     parse_compress rfl
       (.inr
         (by
           simp [UniqueKeys, uniqueKeys, uniqueKeysFields, distinctNames_iff, fieldNames,
-            Claims.toJson]))
+            Rules.toJson]))
       (fun limit eq => by
         cases eq
-        simp [Claims.toJson, depth, depthFields])
+        simp [Rules.toJson, depth, depthFields])
       (by
-        simp [CanonicalNumbers, canonicalNumbers, canonicalNumbersFields, Claims.toJson,
+        simp [CanonicalNumbers, canonicalNumbers, canonicalNumbersFields, Rules.toJson,
           Number.ofNat, Number.canonical_ofInt])
   simp only [Payload.read?, parseBytes, Parser.parseBytes, fromUTF8?_toUTF8]
-  rw [show Parser.parse (compress claims.toJson) config = .ok claims.toJson from parsed]
-  exact Payload.ofJson?_toJson claims
+  rw [show Parser.parse (compress (rules.toJson claims)) config = .ok (rules.toJson claims) from
+      parsed]
+  exact Payload.ofJson?_toJson rules claims
 
 /-- What `verify` checked when it accepts a token. -/
-theorem checked_of_verify {keys : List Mac.Key} {seconds : Nat} {token : String} {claims : Claims}
-    (accepted : verify keys seconds token = .ok claims) :
+theorem checked_of_verify {rules : Rules} {seconds : Nat} {token : String} {claims : Claims}
+    (accepted : verify rules seconds token = .ok claims) :
     ∃ payload mac macBytes payloadBytes read,
       parts? token = some (payload, mac) ∧
         Base64Url.decode? mac = some macBytes ∧
         Base64Url.decode? payload = some payloadBytes ∧
-        (keys.any fun key => sameBytes (key.mac (signingInput payload).toUTF8) macBytes) = true ∧
+        (rules.keys.any fun key => sameBytes (key.mac (signingInput payload).toUTF8) macBytes) =
+          true ∧
         Payload.read? payloadBytes = some read ∧
+        read.issuer = rules.issuer ∧
+        rules.audience ∈ read.audiences ∧
         seconds < read.claims.expires.toNat ∧ read.claims = claims := by
   unfold verify at accepted
   split at accepted
@@ -325,48 +368,60 @@ theorem checked_of_verify {keys : List Mac.Key} {seconds : Nat} {token : String}
         · rename_i read found
           split at accepted
           · cases accepted
-          · split at accepted
-            · rename_i live
-              cases accepted
-              exact
-                ⟨payload, mac, macBytes, payloadBytes, read, split, macDecoded, payloadDecoded,
-                  signed, found, live, rfl⟩
+          · rename_i issued
+            split at accepted
             · cases accepted
+            · rename_i meant
+              split at accepted
+              · cases accepted
+              · split at accepted
+                · rename_i live
+                  cases accepted
+                  exact
+                    ⟨payload, mac, macBytes, payloadBytes, read, split, macDecoded, payloadDecoded,
+                      signed, found, Decidable.not_not.mp issued, Decidable.not_not.mp meant, live,
+                      rfl⟩
+                · cases accepted
       · cases accepted
     · cases accepted
 
 /-! ## Statements -/
 
 /-- `verify` reads back what `sign` writes, with a key on the list and before the token expires. -/
-theorem verify_sign (keys : List Mac.Key) (key : Mac.Key) (claims : Claims) (seconds : Nat)
-    (listed : key ∈ keys) (live : seconds < claims.expires.toNat) :
-    verify keys seconds (sign key claims) = .ok claims := by
-  have same : ∀ message, ∃ k, k ∈ keys ∧ sameBytes (k.mac message) (key.mac message) = true :=
+theorem verify_sign (rules : Rules) (key : Mac.Key) (claims : Claims) (seconds : Nat)
+    (listed : key ∈ rules.keys) (live : seconds < claims.expires.toNat) :
+    verify rules seconds (sign rules key claims) = .ok claims := by
+  have same : ∀ message, ∃ k, k ∈ rules.keys ∧ sameBytes (k.mac message) (key.mac message) = true :=
     fun _ => ⟨key, listed, by simp [sameBytes]⟩
-  have read := Payload.read?_toJson claims
+  have read := Payload.read?_toJson rules claims
   simp only [String.toUTF8_eq_toByteArray] at read
   simp [verify, sign, signPayload, parts?_join, Base64Url.decode?_encode, read, same, live]
 
 /-- No token is accepted at or after its `exp`. -/
-theorem expires_of_verify {keys : List Mac.Key} {seconds : Nat} {token : String} {claims : Claims}
-    (accepted : verify keys seconds token = .ok claims) : seconds < claims.expires.toNat := by
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, live, rfl⟩ := checked_of_verify accepted
+theorem expires_of_verify {rules : Rules} {seconds : Nat} {token : String} {claims : Claims}
+    (accepted : verify rules seconds token = .ok claims) : seconds < claims.expires.toNat := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, live, rfl⟩ := checked_of_verify accepted
   exact live
 
-/-- An accepted token is `signPayload` of some payload under a listed key, and its claims are the
-ones that payload reads as. So the token carries the MAC of its own header and payload. -/
-theorem mac_of_verify {keys : List Mac.Key} {seconds : Nat} {token : String} {claims : Claims}
-    (accepted : verify keys seconds token = .ok claims) :
-    ∃ key ∈ keys,
+/-- An accepted token is `signPayload` of some payload under a listed key. That payload reads as
+the token's claims, names the rules' issuer and lists the rules' audience. So the token carries the
+MAC of its own header and payload. -/
+theorem mac_of_verify {rules : Rules} {seconds : Nat} {token : String} {claims : Claims}
+    (accepted : verify rules seconds token = .ok claims) :
+    ∃ key ∈ rules.keys,
       ∃ payload : ByteArray,
-        token = signPayload key payload ∧ (Payload.read? payload).map (·.claims) = some claims := by
+        ∃ read : Payload,
+          token = signPayload key payload ∧
+            Payload.read? payload = some read ∧
+            read.claims = claims ∧
+            read.issuer = rules.issuer ∧ rules.audience ∈ read.audiences := by
   obtain
     ⟨payload, mac, macBytes, payloadBytes, read, split, macDecoded, payloadDecoded, signed, found,
-      _, rfl⟩ :=
+      issued, meant, _, rfl⟩ :=
     checked_of_verify accepted
   obtain ⟨key, listed, same⟩ := List.any_eq_true.mp signed
   simp only [sameBytes, decide_eq_true_eq] at same
-  refine ⟨key, listed, payloadBytes, ?_, by simp [found]⟩
+  refine ⟨key, listed, payloadBytes, read, ?_, found, rfl, issued, meant⟩
   rw [join_of_parts? split, signPayload, Base64Url.encode_of_decode? payloadDecoded, same,
     Base64Url.encode_of_decode? macDecoded]
 

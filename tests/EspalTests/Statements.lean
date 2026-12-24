@@ -915,9 +915,9 @@ info: 'Espal.Base64Url.encode_of_decode?' depends on axioms: [propext, Classical
 #print axioms Espal.Base64Url.encode_of_decode?
 
 /--
-info: Espal.Jwt.verify_sign (keys : List Espal.Mac.Key) (key : Espal.Mac.Key) (claims : Espal.Jwt.Claims) (seconds : Nat)
-  (listed : key ∈ keys) (live : seconds < claims.expires.toNat) :
-  Espal.Jwt.verify keys seconds (Espal.Jwt.sign key claims) = Except.ok claims
+info: Espal.Jwt.verify_sign (rules : Espal.Jwt.Rules) (key : Espal.Mac.Key) (claims : Espal.Jwt.Claims) (seconds : Nat)
+  (listed : key ∈ rules.keys) (live : seconds < claims.expires.toNat) :
+  Espal.Jwt.verify rules seconds (Espal.Jwt.sign rules key claims) = Except.ok claims
 -/
 #guard_msgs in
 #check Espal.Jwt.verify_sign
@@ -927,8 +927,8 @@ info: Espal.Jwt.verify_sign (keys : List Espal.Mac.Key) (key : Espal.Mac.Key) (c
 #print axioms Espal.Jwt.verify_sign
 
 /--
-info: Espal.Jwt.expires_of_verify {keys : List Espal.Mac.Key} {seconds : Nat} {token : String} {claims : Espal.Jwt.Claims}
-  (accepted : Espal.Jwt.verify keys seconds token = Except.ok claims) : seconds < claims.expires.toNat
+info: Espal.Jwt.expires_of_verify {rules : Espal.Jwt.Rules} {seconds : Nat} {token : String} {claims : Espal.Jwt.Claims}
+  (accepted : Espal.Jwt.verify rules seconds token = Except.ok claims) : seconds < claims.expires.toNat
 -/
 #guard_msgs in
 #check Espal.Jwt.expires_of_verify
@@ -940,13 +940,14 @@ info: 'Espal.Jwt.expires_of_verify' depends on axioms: [propext, Classical.choic
 #print axioms Espal.Jwt.expires_of_verify
 
 /--
-info: Espal.Jwt.mac_of_verify {keys : List Espal.Mac.Key} {seconds : Nat} {token : String} {claims : Espal.Jwt.Claims}
-  (accepted : Espal.Jwt.verify keys seconds token = Except.ok claims) :
+info: Espal.Jwt.mac_of_verify {rules : Espal.Jwt.Rules} {seconds : Nat} {token : String} {claims : Espal.Jwt.Claims}
+  (accepted : Espal.Jwt.verify rules seconds token = Except.ok claims) :
   ∃ key,
-    key ∈ keys ∧
-      ∃ payload,
+    key ∈ rules.keys ∧
+      ∃ payload read,
         token = Espal.Jwt.signPayload key payload ∧
-          Option.map (fun x => x.claims) (Espal.Jwt.Payload.read? payload) = some claims
+          Espal.Jwt.Payload.read? payload = some read ∧
+            read.claims = claims ∧ read.issuer = rules.issuer ∧ rules.audience ∈ read.audiences
 -/
 #guard_msgs in
 #check Espal.Jwt.mac_of_verify

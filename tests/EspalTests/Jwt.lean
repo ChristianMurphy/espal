@@ -100,50 +100,96 @@ meta def read (payload : String) : Option (String × String × UInt64 × Nat) :=
     (read.claims.subject, read.claims.tenant.id, read.claims.expires, read.notBefore)
 
 #guard
-  read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800}" ==
+  read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800}" ==
     some ("ada", "acme", 4102444800, 0)
 
 #guard
-  read "{\"exp\":4102444800,\"nbf\":17,\"iat\":3,\"tenant\":\"acme\",\"sub\":\"ada\",\"x\":[1]}" ==
+  read
+      "{\"iss\":\"i\",\"aud\":\"a\",\"exp\":4102444800,\"nbf\":17,\"iat\":3,\"tenant\":\"acme\",\"sub\":\"ada\",\"x\":[1]}" ==
     some ("ada", "acme", 4102444800, 17)
 
 -- A whole number may be written with an exponent, and the largest `exp` is `2 ^ 64 - 1`.
 #guard
-  read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4.1024448e9}" ==
+  read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4.1024448e9}" ==
     some ("ada", "acme", 4102444800, 0)
 
 #guard
-  read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":18446744073709551615}" ==
+  read
+      "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":18446744073709551615}" ==
     some ("ada", "acme", 18446744073709551615, 0)
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":18446744073709551616}").isNone
+#guard
+  (read
+      "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":18446744073709551616}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":1e30}").isNone
+#guard
+  (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":1e30}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":-1}").isNone
+#guard (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":-1}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":1.5}").isNone
+#guard (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":1.5}").isNone
 
--- Each of the three claims is required, with its type, and a tenant isn't empty.
-#guard (read "{\"tenant\":\"acme\",\"exp\":4102444800}").isNone
+-- Each of `sub`, `tenant` and `exp` is required, with its type, and a tenant isn't empty.
+#guard (read "{\"iss\":\"i\",\"aud\":\"a\",\"tenant\":\"acme\",\"exp\":4102444800}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"exp\":4102444800}").isNone
+#guard (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"exp\":4102444800}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\"}").isNone
+#guard (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\"}").isNone
 
-#guard (read "{\"sub\":7,\"tenant\":\"acme\",\"exp\":4102444800}").isNone
+#guard
+  (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":7,\"tenant\":\"acme\",\"exp\":4102444800}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"\",\"exp\":4102444800}").isNone
+#guard
+  (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"\",\"exp\":4102444800}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":null,\"exp\":4102444800}").isNone
+#guard
+  (read "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":null,\"exp\":4102444800}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":\"4102444800\"}").isNone
+#guard
+  (read
+      "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":\"4102444800\"}").isNone
+
+/-- The `iss` and `aud` that a payload reads as. -/
+meta def named (issuer audience : String) : Option (String × List String) :=
+  (Jwt.Payload.read?
+        ("{\"iss\":" ++ issuer ++ ",\"aud\":" ++ audience ++
+            ",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800}").toUTF8).map
+    fun read => (read.issuer, read.audiences)
+
+-- `aud` is one text or a list of texts, and `iss` is text. Both are required.
+#guard named "\"i\"" "\"a\"" == some ("i", ["a"])
+
+#guard named "\"i\"" "[\"a\",\"b\"]" == some ("i", ["a", "b"])
+
+#guard named "\"i\"" "[]" == some ("i", [])
+
+#guard named "\"\"" "\"\"" == some ("", [""])
+
+#guard (named "\"i\"" "[\"a\",7]").isNone
+
+#guard (named "\"i\"" "[[\"a\"]]").isNone
+
+#guard (named "\"i\"" "7").isNone
+
+#guard (named "\"i\"" "null").isNone
+
+#guard (named "7" "\"a\"").isNone
+
+#guard (named "[\"i\"]" "\"a\"").isNone
+
+#guard (read "{\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800}").isNone
+
+#guard (read "{\"iss\":\"i\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800}").isNone
 
 -- An `nbf` that isn't a whole number, a repeated name and a payload that isn't an object are
 -- refused.
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800,\"nbf\":\"1\"}").isNone
+#guard
+  (read
+      "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"exp\":4102444800,\"nbf\":\"1\"}").isNone
 
-#guard (read "{\"sub\":\"ada\",\"tenant\":\"acme\",\"tenant\":\"evil\",\"exp\":4102444800}").isNone
+#guard
+  (read
+      "{\"iss\":\"i\",\"aud\":\"a\",\"sub\":\"ada\",\"tenant\":\"acme\",\"tenant\":\"evil\",\"exp\":4102444800}").isNone
 
 #guard (read "[\"ada\",\"acme\",4102444800]").isNone
 

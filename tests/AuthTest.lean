@@ -85,54 +85,105 @@ def keyOf (text : String) : IO Mac.Key :=
 def head : String :=
   "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9"
 
-/-- `{"sub":"ada","tenant":"acme","exp":4102444800}` from PyJWT, signed with `key`. -/
-def plain : String :=
-  head ++ ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ" ++
-    ".lYiklZSew2sWchqPlkUIWZpQgGytxhHxBoULQxQS3paMnCsxGPKYGSp0EcD2OS6F"
+/-- The issuer the tokens name. -/
+def issuer : String :=
+  "https://issuer.example"
 
-/-- The same claims with `iss`, `aud`, `iat`, `nbf` of 1700000000, a nested object and a name
-with escapes, from PyJWT. -/
+/-- `{"iss":"https://issuer.example","aud":"api","sub":"ada","tenant":"acme","exp":4102444800}`
+from PyJWT, signed with `key`. -/
+def plain : String :=
+  head ++
+    ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0" ++
+    ".niOsyL2CLcDU_jNQ-1lJbW9HboMZiN8DqQdfkQU9kKQmw-iH3Q_a6VdqgsIp0Q7n"
+
+/-- The same claims with `aud` as the list `["web","api"]`, `iat`, `nbf` of 1700000000, a nested
+object and a name with escapes, from PyJWT. -/
 def extra : String :=
   head ++
-    ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjpbImEiLCJiIl0sImlhdCI6MTcwMDAwMDAwMCwibmJmIjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAsInRlbmFudCI6ImFjbWUiLCJyb2xlcyI6eyJhZG1pbiI6dHJ1ZSwibiI6WzEsMi41LG51bGxdfSwibmFtZSI6IkFkYSBcdTAwZTlcdTRlMmQgXCJxXCIifQ" ++
-    ".RN-SlqQ56CPuHol9AypGjBu1RKy-U7bAcV78E-nR9-oFsxjHTEQK9g6SziBEXmlS"
+    ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjpbIndlYiIsImFwaSJdLCJpYXQiOjE3MDAwMDAwMDAsIm5iZiI6MTcwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwLCJ0ZW5hbnQiOiJhY21lIiwicm9sZXMiOnsiYWRtaW4iOnRydWUsIm4iOlsxLDIuNSxudWxsXX0sIm5hbWUiOiJBZGEgXHUwMGU5XHU0ZTJkIFwicVwiIn0" ++
+    ".beh5h22tuq8YQ1b_Y4anXTdqvBjGrls0WN8UdjKa8gIZl5XGCoZzgcTU40pi9Ch4"
+
+/-- The claims of `plain` with `aud` as the list `["api"]`, from PyJWT. -/
+def listed : String :=
+  head ++
+    ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbImFwaSJdLCJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ" ++
+    ".x_yWY4cRlw1p5bSVCti2Cp3ORL2FdKdmHqOdh5QimaKAjEPmzFCoLJMNOU_-0fFw"
 
 /-- Tokens `verify` must refuse with `key`, each with the refusal and what is wrong with it. The
 ones after `kid` carry a valid MAC under `key`. -/
 def refused : List (String × Jwt.Refusal × String) :=
-  [("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.",
+  [("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.",
       .malformed, "the algorithm none"),
-    ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.lfk72dp62ocCV09-KIzLddPaoirl2VRC29T1F4OUeCY",
+    ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.JsHktF6lXAJ42juaSf5wLGrdIHZUEvjTunHFu-xBaGM",
       .malformed, "the algorithm HS256"),
-    ("eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.QjstS6iieK8u9YudTd1LbaVZnCDUnOhqzx9i9N0lWFORhKJzYds1N97iVjnEWTSv8ipwW6lWtUpY8tSFV4R-dQ",
+    ("eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.Po8x1Ogp_knSpSBG7nFC0t7dEMilO1EKNGFrvoUgzdJUPePF-hL0ZrGMPGJW6UlwrfyVHis3OzvqSb7nDDzEWg",
       .malformed, "the algorithm HS512"),
-    ("eyJhbGciOiJIUzM4NCIsImtpZCI6IjEiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.6c7lUqo_X4FhJLxAB5feHjVkdvYDI3SHgKlLBMjnZs33o_vivHWLnC4Os0OSsiPH",
+    ("eyJhbGciOiJIUzM4NCIsImtpZCI6IjEiLCJ0eXAiOiJKV1QifQ.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.3a-p7YJlz5TTCd1l22GpGQsSUajSBCL3VkkUcF7s6rzbCNFr7ttcgI5ssPCmOJlv",
       .malformed, "a header with kid"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.SSnnphgdWA_HxvNBuLh2Nln_UIQmKJLQqhQDEDBT1U0sI-xcUcsS03nA-oan8mhc",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.8yz9dahXfJY_wC83PvtIWxiHXkeNu8pwhPSXthrEj2HTQOU7j88UwuWxDbh4IR0f",
       .forged, "a MAC under another key"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJleHAiOjQxMDI0NDQ4MDB9.pOMofd1W6HB37l3fddDnN0EY35QDo3UeXypTV6ujcF-kksvCs5vhZo3pQIIYamBA",
+        ".eyJhdWQiOiJhcGkiLCJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.edfVVHDndxBp-8Gtth5MjBtDz3BrYHnZPdBw4JTb8-QEh2dGUOwMzlU_tmoZsviw",
+      .claims, "no iss"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.65-zseQ2t8Pw_XJzRMANVv2GFqzLFycPQfPoSe0rhIJQxnUhIe0JM9xCxGkNME0W",
+      .claims, "no aud"),
+    (head ++
+        ".eyJpc3MiOjcsImF1ZCI6ImFwaSIsInN1YiI6ImFkYSIsInRlbmFudCI6ImFjbWUiLCJleHAiOjQxMDI0NDQ4MDB9.YaQPNvYHrO3XT1I_DqPVK1sH83QawRtRg-6vD4KsUsEW6Wh60QGFjrFcWRoFHqd7",
+      .claims, "an iss that isn't text"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjo3LCJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.4AssV5OJt8pZfzuUn0zry7ZiLA8mBJBP3mEmVhQegWF3KoILCTArPjLmRefdavBZ",
+      .claims, "an aud that isn't text or a list"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbImFwaSIsN10sInN1YiI6ImFkYSIsInRlbmFudCI6ImFjbWUiLCJleHAiOjQxMDI0NDQ4MDB9.aaj1M9PdqfI9cp1fuDam3VPGjAFPfCAM06sjd790jyfMNObbwOlTkUadXM_OxaA1",
+      .claims, "an aud list that holds a number"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiaXNzIjoiaHR0cHM6Ly9pc3N1ZXIuZXhhbXBsZSIsImF1ZCI6ImFwaSIsInN1YiI6ImFkYSIsInRlbmFudCI6ImFjbWUiLCJleHAiOjQxMDI0NDQ4MDB9.rBjKZdRAzPRRrwA_08kDj1JvUH7s0HYJVnssj-tikDFVqUtVtxPHx4xQ0QFuBG7x",
+      .claims, "two iss claims"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL290aGVyLmV4YW1wbGUiLCJhdWQiOiJhcGkiLCJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.Jtgdawr0Pe6cA7ThdPg0uh-9P1EQpAayxdgzWd13fbml6fJJ-MwU5_kE-Vdm6LmP",
+      .issuer, "another issuer"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL0lTU1VFUi5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.ccIMbxU4xzQ2cztzOkLQswKCyBW3YPklHE_hhVYlnCu70S96KvwVr-b6tjsPvfN3",
+      .issuer, "the issuer in another letter case"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlLyIsImF1ZCI6ImFwaSIsInN1YiI6ImFkYSIsInRlbmFudCI6ImFjbWUiLCJleHAiOjQxMDI0NDQ4MDB9.r0hmHHrV3dLbDWi_y6dwGOPoYsiOiWx_osvk_1xxa34lrUXyiwO7zCrxjC7Lgxv_",
+      .issuer, "the issuer with a slash added"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoid2ViIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.UDYxoGe1Smv6zfIP1cKhhlF8gDgmf-wdTiO0TlIasvEid9lN-TcItU1nJWKlO11f",
+      .audience, "another audience"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpMiIsInN1YiI6ImFkYSIsInRlbmFudCI6ImFjbWUiLCJleHAiOjQxMDI0NDQ4MDB9.tNY98lTHFs480QKG51GRYThoPTbEKkplwiPDqb0d9ug6l9uGU5TEisTYqvFtMm_K",
+      .audience, "an audience that starts with ours"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbIndlYiIsIm1vYmlsZSJdLCJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.0E6anUnsH9uaCbwA8_asccBkA5vM15R7wa05uqAHVdpKnQCGsCWI7D0yzzsQ6Mpx",
+      .audience, "an aud list without ours"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjpbXSwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.29BdjJUADxI_Q5gDcaLmqLzONvMf1PumzDeBFg9ejVPjGUaQPxx4U3nB5SZv4PUt",
+      .audience, "an empty aud list"),
+    (head ++
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwiZXhwIjo0MTAyNDQ0ODAwfQ.-DVYq9bEYy3ZX-tWrAA9X5cIcZ7fBSoYjMgo6N28OekkZpCRI5xYForLUAuXw0qk",
       .claims, "no tenant"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiIiLCJleHAiOjQxMDI0NDQ4MDB9.ujf_pn5XDBzU8fZ6QzA0yiGHOUE3DdmKAmSKyWkmwQ0QFUufoeuoqetd-UoCBgsl",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiIiwiZXhwIjo0MTAyNDQ0ODAwfQ.3yktSB2_SSdaG7wksit_piNwTzKncxv2NxPZICTns1XOcqm-cKEpSfH2AG4cj6ml",
       .claims, "an empty tenant"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwLjV9.0_onFVsJJkEwQZA5Jjrj0_tVvnGbLk5kvBWUzDEZlAw36HRW0Mf5ik0mvpTCH7NY",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMC41fQ.aS_lltLOoBy7F1aV0jLkKEoUakSvMb6hN2fX0j-pYSnqpMPEWHP-ymXdNxkHwEtH",
       .claims, "an exp with a fraction"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjoiNDEwMjQ0NDgwMCJ9.vVIaOupxHm7QxRp2AdPs0xioIHK-CC7ZQVSb73NUFvgDc34Vg19dLMIPVTTlXgNJ",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6IjQxMDI0NDQ4MDAifQ.x2xhsdkyw3U4EG2wbP9fv9ZqeMgNpH20YKNNdHH_Epy4K5AHfHa7CpRjcKbyy3IC",
       .claims, "an exp as text"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjoxODQ0Njc0NDA3MzcwOTU1MTYxNn0.jsLs47E3zNqmXYYEtbcliD50dNEKDAfZYunvzRH2plgTLvrOsDfgkd6YRsy2Xm5K",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsImV4cCI6MTg0NDY3NDQwNzM3MDk1NTE2MTZ9.56X5dXDilLsjXOCPzR6pfIKAnsI2i4jobmdmg4vINclZa-_DRh-16IJM2t_-oBoU",
       .claims, "an exp of 2 ^ 64"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwidGVuYW50IjoiZXZpbCIsImV4cCI6NDEwMjQ0NDgwMH0.iB5S0LiEkvsRV5Vk7qFkcrexY9YRwj4Pp2OFOe8Ou5wzY6LYI020ePoL42q_1etJ",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoiYWRhIiwidGVuYW50IjoiYWNtZSIsInRlbmFudCI6ImV2aWwiLCJleHAiOjQxMDI0NDQ4MDB9.eTSpP0v08BxGsikA0_Ua2dq8SPpxst92Eo7G7Q-Mjgq6Yv3L0L7Vi015zYyAMmhX",
       .claims, "two tenant claims"),
     (head ++ ".bm90IGpzb24.WcjZSLkcUNcWtKzrpXT5ozO7PukDNXa8NfzqN9IlWfj2q16DC94rf6X9A79GhBM6",
       .claims, "a payload that isn't JSON"),
     (head ++
-        ".eyJzdWIiOiL_IiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.BQreziHWSgaJwvdIsfHb8-81NtEBgJnzzM2lDr3dOEI-u_NUu4EGiJRfxztuUc1N",
+        ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwiYXVkIjoiYXBpIiwic3ViIjoi_yIsInRlbmFudCI6ImFjbWUiLCJleHAiOjQxMDI0NDQ4MDB9.-r5y64cU1TntsIZChqcdlZzTDiWarN6rPISrdV07y7ZIGi2kSi6OZSIcJVRzBbsc",
       .claims, "a payload that isn't UTF-8")]
 
 /-- The outcome of `verify` as text, for a failure message. -/
@@ -159,32 +210,45 @@ def tokens : IO Unit := do
   let key ← keyOf "0123456789abcdef0123456789abcdef0123456789abcdef"
   let other ← keyOf "fedcba9876543210fedcba9876543210fedcba9876543210"
   let now := 1800000000
+  let rules : Jwt.Rules := ⟨[key], issuer, "api"⟩
   check "a key of 47 bytes should be refused" (Mac.Key.ofSecret? (.wrap (filled 47 7))).isNone
   -- Tokens from PyJWT verify, and `sign` writes the same text PyJWT does.
-  let read := Jwt.verify [key] now plain
+  let read := Jwt.verify rules now plain
   check s!"PyJWT's token should verify, got {outcome read}" (accepts read "ada" "acme" 4102444800)
   let some tenant := Tenant.ofString? "acme" | throw (IO.userError "acme should be a tenant")
-  let signed := Jwt.sign key ⟨"ada", tenant, 4102444800⟩
+  let signed := Jwt.sign rules key ⟨"ada", tenant, 4102444800⟩
   check s!"sign should write PyJWT's token, got {signed}" (signed == plain)
-  let read := Jwt.verify [key] now extra
+  let read := Jwt.verify rules now extra
   check s!"a token with other claims should verify, got {outcome read}"
       (accepts read "ada" "acme" 4102444800)
+  -- `aud` may be a list, and the rules' issuer and audience decide.
+  check "an aud list of one should verify"
+      (accepts (Jwt.verify rules now listed) "ada" "acme" 4102444800)
+  check "rules with another issuer should refuse"
+      (refuses (Jwt.verify { rules with issuer := "https://other.example" } now plain) .issuer)
+  check "rules with another audience should refuse"
+      (refuses (Jwt.verify { rules with audience := "web" } now plain) .audience)
+  check "rules with the list's other audience should verify"
+      (accepts (Jwt.verify { rules with audience := "web" } now extra) "ada" "acme" 4102444800)
+  check "rules with an audience the list lacks should refuse"
+      (refuses (Jwt.verify { rules with audience := "mobile" } now extra) .audience)
   -- A second key on the list verifies, in either position.
   check "the second key on the list should verify"
-      (accepts (Jwt.verify [other, key] now plain) "ada" "acme" 4102444800)
+      (accepts (Jwt.verify { rules with keys := [other, key] } now plain) "ada" "acme" 4102444800)
   check "the first key on the list should verify"
-      (accepts (Jwt.verify [key, other] now plain) "ada" "acme" 4102444800)
-  check "no key should refuse" (refuses (Jwt.verify [] now plain) .forged)
-  check "another key should refuse" (refuses (Jwt.verify [other] now plain) .forged)
+      (accepts (Jwt.verify { rules with keys := [key, other] } now plain) "ada" "acme" 4102444800)
+  check "no key should refuse" (refuses (Jwt.verify { rules with keys := [] } now plain) .forged)
+  check "another key should refuse"
+      (refuses (Jwt.verify { rules with keys := [other] } now plain) .forged)
   -- The token is live until the second before `exp`, and from `nbf`.
   check "a token should verify in the second before exp"
-      (accepts (Jwt.verify [key] 4102444799 plain) "ada" "acme" 4102444800)
-  check "a token should be refused at exp" (refuses (Jwt.verify [key] 4102444800 plain) .expired)
-  check "a token should be refused before nbf" (refuses (Jwt.verify [key] 1699999999 extra) .early)
+      (accepts (Jwt.verify rules 4102444799 plain) "ada" "acme" 4102444800)
+  check "a token should be refused at exp" (refuses (Jwt.verify rules 4102444800 plain) .expired)
+  check "a token should be refused before nbf" (refuses (Jwt.verify rules 1699999999 extra) .early)
   check "a token should verify at nbf"
-      (accepts (Jwt.verify [key] 1700000000 extra) "ada" "acme" 4102444800)
+      (accepts (Jwt.verify rules 1700000000 extra) "ada" "acme" 4102444800)
   for (token, refusal, what) in refused do
-    let read := Jwt.verify [key] now token
+    let read := Jwt.verify rules now token
     check s!"a token with {what} should be refused as {repr refusal}, got {outcome read}"
         (refuses read refusal)
   -- A change to any one character is refused.
@@ -192,16 +256,16 @@ def tokens : IO Unit := do
   for at_ in [0:chars.length] do
     let old := chars[at_]!
     let changed := String.ofList (chars.set at_ (if old == 'A' then 'B' else 'A'))
-    match Jwt.verify [key] now changed with
+    match Jwt.verify rules now changed with
     | .ok _ =>
       throw (IO.userError s!"a change at character {at_} should be refused")
     | .error _ =>
       pure ()
   -- A padded MAC is refused. A MAC of 48 bytes has no spare bits to set.
-  check "a padded MAC should be refused" (refuses (Jwt.verify [key] now (plain ++ "=")) .malformed)
+  check "a padded MAC should be refused" (refuses (Jwt.verify rules now (plain ++ "=")) .malformed)
   check "a token with a fourth part should be refused"
-      (refuses (Jwt.verify [key] now (plain ++ ".x")) .malformed)
-  check "the empty text should be refused" (refuses (Jwt.verify [key] now "") .malformed)
+      (refuses (Jwt.verify rules now (plain ++ ".x")) .malformed)
+  check "the empty text should be refused" (refuses (Jwt.verify rules now "") .malformed)
 
 public def main : IO UInt32 := do
   for (key, message, mac) in vectors do

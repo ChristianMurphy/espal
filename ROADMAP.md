@@ -402,10 +402,10 @@ The guarantee breaks in these cases:
 - A permission depends on data, such as a teacher seeing only their own classes. That needs query scoping in the manner of [tenant isolation](#tenant-isolation), not only a check at the door.
 - Sign-in can fail in its own ways. Tests cover password hashing, session key rotation, token checks for OpenID Connect, and limits on sign-in attempts, which live outside the process.
 
-`espal-auth` reads a JSON Web Token signed with HS384. `Jwt.verify` takes a list of keys, the time in seconds and the token, and gives the subject, the tenant and the expiry. No endpoint uses it yet.
+`espal-auth` reads a JSON Web Token signed with HS384. `Jwt.verify` takes a `Jwt.Rules`, the time in seconds and the token, and gives the subject, the tenant and the expiry. The rules hold the keys, the issuer and the audience. A token is refused unless its `iss` equals that issuer and its `aud` holds that audience, and a token that lacks one of the two claims is refused. No endpoint uses it yet.
 
 - `verify` accepts one header, `{"alg":"HS384","typ":"JWT"}`, and compares it as text. It never reads an algorithm from a token, so a token that names `none`, HS256 or any other algorithm is refused.
-- `Jwt.mac_of_verify` shows that an accepted token carries the MAC of its own header and payload under a listed key. `verify` checks the MAC before it parses the payload, so the JSON parser reads only signed bytes.
+- `Jwt.mac_of_verify` shows that an accepted token carries the MAC of its own header and payload under a listed key. It also shows that the payload names the rules' issuer and lists the rules' audience. `verify` checks the MAC before it parses the payload, so the JSON parser reads only signed bytes.
 - `Jwt.expires_of_verify` shows that no token is accepted at or after its `exp`. `Jwt.verify_sign` shows that `verify` reads back what `Jwt.sign` writes.
 - Base64url text has one spelling for each run of bytes, which `Base64Url.decode?_encode` and `Base64Url.encode_of_decode?` show. Nobody can respell a token's MAC or payload.
 - A `Mac.Key` holds at least 48 bytes, as RFC 7518 requires for HS384. A list of keys lets an app replace one.
@@ -419,19 +419,19 @@ The algorithm comes from these standards:
 - HMAC is FIPS 198-1 and RFC 2104, and SHA-384 is FIPS 180-4. `auth-test` checks the binding against the SHA-384 results in RFC 4231.
 - The token format is RFC 7519 on RFC 7515, and HS384 with its key length is RFC 7518.
 
-[RFC 8725](https://www.rfc-editor.org/rfc/rfc8725), the best current practice for these tokens, has twelve rules. Espal meets some of them:
+[RFC 8725](https://www.rfc-editor.org/rfc/rfc8725), the best current practice for these tokens, has twelve rules. This table says how Espal stands on each:
 
 | Rule | Status | How |
 |---|---|---|
 | 3.1 Verify the algorithm | Met | `verify` accepts HS384 alone, and a `Mac.Key` has no other use. |
-| 3.2 Use current algorithms | Partly | HS384 is current and `none` is refused. The rule also asks for algorithm agility, and a change of algorithm here is a change to the code. |
+| 3.2 Use current algorithms | Met, with one fixed algorithm | HS384 is current and `none` is refused. The rule also asks for algorithm agility. Espal fixes one algorithm that holds across uses, so that no token chooses its own, and a change of algorithm is a release of Espal. |
 | 3.3 Validate every operation | Met | `Jwt.mac_of_verify`. Espal reads no nested token. |
 | 3.4 Validate cryptographic inputs | Doesn't apply | The rule covers public keys, and HS384 has none. |
 | 3.5 Keys have enough entropy | Partly | `Mac.Key` requires 48 bytes. It can't check that they are random. |
 | 3.6 No compression before encryption | Doesn't apply | Espal encrypts no token. |
 | 3.7 Use UTF-8 | Met | A payload that isn't UTF-8 is refused, and the header is compared as bytes. |
-| 3.8 Validate issuer and subject | Not met | `iss` is ignored. `sub` must be text, and the app decides whether it names a real user. |
-| 3.9 Use and validate audience | Not met | `aud` is ignored. |
+| 3.8 Validate issuer and subject | Met for `iss` | `iss` must equal the rules' issuer, by `Jwt.mac_of_verify`. `sub` must be text, and the app decides whether it names a real user. |
+| 3.9 Use and validate audience | Met | `aud` is required and must hold the rules' audience, by `Jwt.mac_of_verify`. |
 | 3.10 Don't trust received claims | Met | A header with `kid`, `jku` or `x5u` is refused, so none is ever followed. |
 | 3.11 Use explicit typing | Partly | `typ` must be `JWT`. The rule recommends a type for each kind of token. |
 | 3.12 Rules for each kind exclude the others | Not yet needed | Espal issues one kind of token. Sessions and cursors will each need their own key or type. |
@@ -446,7 +446,9 @@ What the token check leaves out:
 
 - OpenSSL computes the MAC, so Lean sees a function with no definition. No theorem says a MAC is hard to forge.
 - The comparison of two MACs is OpenSSL's `CRYPTO_memcmp`, and Lean doesn't check it against its definition. `auth-test` compares the two on arrays that differ in one byte.
-- `aud` and `iss` aren't checked, and the clock gets no leeway. A header with `kid`, or without `typ`, is refused.
+- The clock gets no leeway. A header with `kid`, or without `typ`, is refused.
+- The issuer and the audience are compared as exact text. `verify` doesn't normalize a URL, so `https://issuer.example` and `https://issuer.example/` are two issuers.
+- One `Jwt.Rules` names one issuer and one audience. An app that accepts tokens from two issuers calls `verify` once for each.
 - `verify` works over lists of characters. A version over bytes, with a benchmark, is still to come.
 - A program that imports `EspalAuth` links with `-Wl,--allow-shlib-undefined`. OpenSSL uses newer glibc symbols than the glibc Lean links with.
 - The C file doesn't run under the sanitizers yet.
