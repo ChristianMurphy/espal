@@ -955,3 +955,71 @@ info: Espal.Jwt.mac_of_verify {rules : Espal.Jwt.Rules} {seconds : Nat} {token :
 /-- info: 'Espal.Jwt.mac_of_verify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.Jwt.mac_of_verify
+
+/--
+info: Espal.Guarded.admit_open (authenticate : Espal.Authenticate) (head : Espal.Head) (endpoint : Espal.Endpoint) :
+  (Espal.Guarded.open endpoint).admit authenticate head = pure (Except.ok none)
+-/
+#guard_msgs in
+#check Espal.Guarded.admit_open
+
+/-- info: 'Espal.Guarded.admit_open' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Espal.Guarded.admit_open
+
+/--
+info: Espal.Guarded.endpoint_open (endpoint : Espal.Endpoint) (identity : Option Espal.Identity) :
+  (Espal.Guarded.open endpoint).endpoint identity = endpoint
+-/
+#guard_msgs in
+#check Espal.Guarded.endpoint_open
+
+/-- info: 'Espal.Guarded.endpoint_open' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.Guarded.endpoint_open
+
+/--
+info: Espal.Guarded.admit_refused (authenticate : Espal.Authenticate) (head : Espal.Head)
+  (route : Espal.Member → Espal.Endpoint) (world after : Espal.World)
+  (refused : (authenticate head).eval world = (none, after)) :
+  ((Espal.Guarded.member route).admit authenticate head).eval world = (Except.error Espal.Reply.unauthorized, after)
+-/
+#guard_msgs in
+#check Espal.Guarded.admit_refused
+
+/-- info: 'Espal.Guarded.admit_refused' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.Guarded.admit_refused
+
+/--
+info: Espal.Guarded.admit_member (authenticate : Espal.Authenticate) (head : Espal.Head)
+  (route : Espal.Member → Espal.Endpoint) (world after : Espal.World) (identity : Espal.Identity)
+  (accepted : (authenticate head).eval world = (some identity, after)) :
+  ((Espal.Guarded.member route).admit authenticate head).eval world = (Except.ok (some identity), after) ∧
+    ∃ member,
+      member.tenant = identity.tenant ∧
+        member.subject = identity.subject ∧ (Espal.Guarded.member route).endpoint (some identity) = route member
+-/
+#guard_msgs in
+#check Espal.Guarded.admit_member
+
+/-- info: 'Espal.Guarded.admit_member' depends on axioms: [propext] -/
+#guard_msgs in
+#print axioms Espal.Guarded.admit_member
+
+/--
+info: Espal.Jwt.identity_of_authenticate (rules : Espal.Jwt.Rules) (head : Espal.Head) (world after : Espal.World)
+  (identity : Espal.Identity) (accepted : (Espal.Jwt.authenticate rules head).eval world = (some identity, after)) :
+  ∃ token claims,
+    head.bearer? = some token ∧
+      Espal.Jwt.verify rules (world.clock / 1000) token = Except.ok claims ∧
+        identity = { tenant := claims.tenant, subject := claims.subject }
+-/
+#guard_msgs in
+#check Espal.Jwt.identity_of_authenticate
+
+/--
+info: 'Espal.Jwt.identity_of_authenticate' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Jwt.identity_of_authenticate

@@ -117,8 +117,8 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
     return none
   | some _ =>
     match matchTable Items.routes method path with
-    | some (_, endpoint) =>
-      match endpoint with
+    | some (_, guarded) =>
+      match guarded.endpoint none with
       | .noBody run =>
         match
           ←

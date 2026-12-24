@@ -60,7 +60,7 @@ def get (path : List String) (query : Query) (world : World) : Option (UInt16 ×
 
 #guard
   ((matchTable Game.routes .get ["stamp"]).map fun m =>
-      ((m.2.reply [("sides", "x")] {} .empty).eval { clock := 5, dice := [4] }).2) ==
+      ((m.2.reply none [("sides", "x")] {} .empty).eval { clock := 5, dice := [4] }).2) ==
     some { clock := 5, dice := [4] }
 
 /-! A handler that fails after an effect keeps that effect, and answers with its error. -/
@@ -71,7 +71,7 @@ def get (path : List String) (query : Query) (world : World) : Option (UInt16 ×
 
 #guard
   ((matchTable Game.routes .get ["lucky", "3"]).map fun m =>
-      ((m.2.reply [] {} .empty).eval { clock := 0, dice := [5] }).2.logs) ==
+      ((m.2.reply none [] {} .empty).eval { clock := 0, dice := [5] }).2.logs) ==
     some ["unlucky"]
 
 /-! A handler with no effects answers the same in every world. -/
@@ -82,7 +82,7 @@ def get (path : List String) (query : Query) (world : World) : Option (UInt16 ×
 
 /--
 info: ApiEffectsTests.Game.linkTo_stamp (sides : Nat) (head : Head) (bytes : ByteArray) :
-  Option.map (fun m => m.snd.reply (linkTo stamp sides).query head bytes)
+  Option.map (fun m => m.snd.reply none (linkTo stamp sides).query head bytes)
       (matchTable Game.routes Std.Http.Method.get (linkTo stamp sides).path) =
     some ((Endpoint.ofRead (stamp { } sides)).reply [] head bytes)
 -/
@@ -91,7 +91,7 @@ info: ApiEffectsTests.Game.linkTo_stamp (sides : Nat) (head : Head) (bytes : Byt
 
 example (sides : Nat) (world : World) :
     (matchTable Game.routes .get (linkTo stamp sides).path).map
-        (fun m => ((m.2.reply (linkTo stamp sides).query {} .empty).eval world).2.logs) =
+        (fun m => ((m.2.reply none (linkTo stamp sides).query {} .empty).eval world).2.logs) =
       some (world.logs ++ [s!"rolled {world.dice.headD 1} of {sides}"]) := by
   have h :=
     congrArg (Option.map fun program => (program.eval world).2.logs)

@@ -9,7 +9,8 @@ module
 # Access values
 
 Every handler takes an access value as its first argument, which says who may call it. `Public`
-is the access value of an endpoint that anyone may call.
+is the access value of an endpoint that anyone may call. `Member`, in `EspalCore.Guarded`, is the
+one for an endpoint that needs a signed-in member.
 -/
 
 @[expose] public section

@@ -71,7 +71,7 @@ def main : IO Unit := serve Bench
 
 The table gives each route a method, a path and a handler. The handler's signature gives the rest.
 
-- The first argument is the access value.
+- The first argument is the access value, `Public` for anyone or `Member` for a signed-in member.
 - A path capture fills the binder with the same name.
 - A binder with no capture of its name reads the query parameter of that name, when its type has a `FromQuery` instance. `Count` has one, which is how TechEmpower's `queries` parameter arrives.
 - Any other binder is the body, decoded from JSON. Only POST, PUT and PATCH take a body, so a GET handler with a body binder fails to compile.

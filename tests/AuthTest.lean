@@ -266,6 +266,32 @@ def tokens : IO Unit := do
   check "a token with a fourth part should be refused"
       (refuses (Jwt.verify rules now (plain ++ ".x")) .malformed)
   check "the empty text should be refused" (refuses (Jwt.verify rules now "") .malformed)
+  -- `authenticate` reads the bearer token at the clock's second, and logs a refusal.
+  let named (clock : Nat) (values : List String) : Option (String × String) × List String :=
+    let (identity, after) := (Jwt.authenticate rules { authorization := values }).eval { clock }
+    (identity.map fun identity => (identity.tenant.id, identity.subject), after.logs)
+  let bearer := "Bearer " ++ plain
+  check
+      s!"a bearer token should name its tenant and subject, got {repr (named 1800000000000 [bearer])}"
+      (named 1800000000000 [bearer] == (some ("acme", "ada"), []))
+  check "the scheme's letter case should make no difference"
+      (named 1800000000000 ["bearer " ++ plain] == (some ("acme", "ada"), []))
+  check "a token should name its member in the last millisecond before exp"
+      (named 4102444799999 [bearer] == (some ("acme", "ada"), []))
+  check s!"a token should name nobody at exp, got {repr (named 4102444800000 [bearer])}"
+      (named 4102444800000 [bearer] ==
+        (none, ["refused a bearer token: Espal.Jwt.Refusal.expired"]))
+  check "a token with a character added should name nobody, and the log shouldn't hold it"
+      (named 1800000000000 [bearer ++ "A"] ==
+        (none, ["refused a bearer token: Espal.Jwt.Refusal.malformed"]))
+  check "a request with no header should name nobody and log nothing"
+      (named 1800000000000 [] == (none, []))
+  check "a request with two headers should name nobody and log nothing"
+      (named 1800000000000 [bearer, bearer] == (none, []))
+  check "another scheme should name nobody and log nothing"
+      (named 1800000000000 ["Basic " ++ plain] == (none, []))
+  check "a second space before the token should name nobody"
+      ((named 1800000000000 ["Bearer  " ++ plain]).1.isNone)
 
 public def main : IO UInt32 := do
   for (key, message, mac) in vectors do

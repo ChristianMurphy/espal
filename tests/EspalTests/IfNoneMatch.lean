@@ -173,7 +173,8 @@ api Notes where
 def get (ifNoneMatch : List String) : Option (UInt16 × Nat × Nat) :=
   (matchTable Notes.routes .get ["notes", "7"]).map fun m =>
     let (reply, after) :=
-      (m.2.reply [] { ifNoneMatch } .empty).eval { clock := 0, answers := [.ok #[#[some "4"]]] }
+      (m.2.reply none [] { ifNoneMatch } .empty).eval
+        { clock := 0, answers := [.ok #[#[some "4"]]] }
     (reply.status, reply.body.size, after.sent.length)
 
 /-! The handler's read runs either way. A match answers `304` with no body. -/
@@ -190,14 +191,14 @@ def get (ifNoneMatch : List String) : Option (UInt16 × Nat × Nat) :=
 
 #guard
   ((matchTable Notes.routes .get ["notes"]).map fun m =>
-      (m.2.reply [("page", "2")] { ifNoneMatch := ["\"2\""] } .empty).value.status) ==
+      (m.2.reply none [("page", "2")] { ifNoneMatch := ["\"2\""] } .empty).value.status) ==
     some 304
 
 /-! A row whose reply has no tag ignores the header. -/
 
 #guard
   ((matchTable Notes.routes .get ["about"]).map fun m =>
-      (m.2.reply [] { ifNoneMatch := ["nonsense"] } .empty).value.status) ==
+      (m.2.reply none [] { ifNoneMatch := ["nonsense"] } .empty).value.status) ==
     some 200
 
 /-! ## A write to an absent row -/
@@ -207,7 +208,7 @@ def get (ifNoneMatch : List String) : Option (UInt16 × Nat × Nat) :=
 def put (ifNoneMatch : List String) (rows : Rows) : Option (UInt16 × Nat) :=
   (matchTable Notes.routes .put ["notes", "7"]).map fun m =>
     let (reply, after) :=
-      (m.2.reply [] { contentType := some "application/json", ifNoneMatch }
+      (m.2.reply none [] { contentType := some "application/json", ifNoneMatch }
             "{\"text\":\"new\"}".toUTF8).eval
         { clock := 0, answers := [.ok rows] }
     (reply.status, after.sent.length)

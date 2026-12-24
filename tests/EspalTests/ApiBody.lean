@@ -87,7 +87,7 @@ info: ApiBodyTests.Users.pathTo_renameUser (id : Nat) :
   matchTable Users.routes Std.Http.Method.put (pathTo renameUser id) =
     some
       ({ method := Std.Http.Method.put, segs := [PathSeg.lit "users" ⋯, PathSeg.capture "id" CaptureKind.nat] },
-        Endpoint.ofBody fun user => renameUser { } id user)
+        Guarded.open (Endpoint.ofBody fun user => renameUser { } id user))
 -/
 #guard_msgs in
 #check Users.pathTo_renameUser
@@ -117,7 +117,8 @@ ignores the header. -/
 
 #guard
   ((matchTable Users.routes .post ["users"]).map fun (_, endpoint) =>
-      (endpoint.reply [] { contentType := some "text/plain" } ByteArray.empty).value.headers) ==
+      (endpoint.reply none [] { contentType := some "text/plain" }
+          ByteArray.empty).value.headers) ==
     some [("accept-post", "application/json")]
 
 #guard (answer .get ["hello"] "" none).map (·.1) == some 200

@@ -57,7 +57,7 @@ def post (path : List String) (body : String) : Option (UInt16 × Option String 
 
 #guard
   ((matchTable Users.routes .post ["users"]).map fun (_, endpoint) =>
-      (endpoint.reply [] { contentType := some "application/json" }
+      (endpoint.reply none [] { contentType := some "application/json" }
           "{\"name\":\"Ada\"}".toUTF8).value.contentType) ==
     some "application/json"
 
@@ -71,7 +71,7 @@ def post (path : List String) (body : String) : Option (UInt16 × Option String 
 
 example :
     (matchTable Users.routes .get (linkTo showUser 7 (some "a b")).path).map
-        (fun m => m.2.reply (linkTo showUser 7 (some "a b")).query {} .empty) =
+        (fun m => m.2.reply none (linkTo showUser 7 (some "a b")).query {} .empty) =
       some (ToAnswer.answer (showUser {} 7 (some "a b"))) :=
   Users.linkTo_showUser 7 (some "a b") {} .empty
 

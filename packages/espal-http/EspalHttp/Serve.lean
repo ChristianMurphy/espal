@@ -78,7 +78,8 @@ def requestHead (request : Request Body.Stream) : Head :=
   { contentType := (headers.get? .contentType).map (·.value)
     idempotencyKeys := ((headers.getAll? (.mk "idempotency-key")).getD #[]).toList.map (·.value)
     ifMatch := ((headers.getAll? (.mk "if-match")).getD #[]).toList.map (·.value)
-    ifNoneMatch := ((headers.getAll? (.mk "if-none-match")).getD #[]).toList.map (·.value) }
+    ifNoneMatch := ((headers.getAll? (.mk "if-none-match")).getD #[]).toList.map (·.value)
+    authorization := ((headers.getAll? (.mk "authorization")).getD #[]).toList.map (·.value) }
 
 /-- The response of `endpoint` to `request`. A route that takes a body reads at most `maxBody`
 bytes of it. -/
@@ -95,6 +96,26 @@ def Endpoint.answer (endpoint : Endpoint) (maxBody : Nat) (database : Database)
     | .tooLarge =>
       Reply.tooLarge.toResponse
 
+/-- The response of the row to `request`. `authenticate` runs for a members-only route, against the
+database of no tenant. A request it gives no identity gets `401`. Any other request reaches the
+row's endpoint, which runs against the database of the identity's tenant. -/
+def Guarded.answer (guarded : Guarded) (authenticate : Authenticate) (maxBody : Nat)
+    (database : Option Tenant → Database) (request : Request Body.Stream) :
+    ContextAsync (Response Body.Any) := do
+  let admitted ←
+    (try
+          (guarded.admit authenticate (requestHead request)).run (database none)
+        catch error =>
+          do
+            IO.eprintln s!"request failed: {error}"
+            pure (.error Reply.internalError) :
+        Async (Except Reply (Option Identity)))
+  match admitted with
+  | .error reply =>
+    reply.toResponse
+  | .ok identity =>
+    (guarded.endpoint identity).answer maxBody (database (identity.map (·.tenant))) request
+
 /-- The answer to a request that matched no route. A path that answers other methods gets `405`
 with those methods in `Allow`, and any other path gets `404 Not Found`. -/
 def Api.unmatched {α : Type u} (t : Api α) : Result .std := fun request =>
@@ -103,15 +124,17 @@ def Api.unmatched {α : Type u} (t : Api α) : Result .std := fun request =>
   | allow => (Reply.methodNotAllowed (allow.map toString)).toResponse
 
 /-- The handler that answers `t`'s routes, and answers any other request with `Api.unmatched`. -/
-def Api.toHandler (t : Api Endpoint) (maxBody : Nat := defaultMaxBody)
-    (database : Database := .none) : StatelessHandler .std :=
-  (t.map fun endpoint => endpoint.answer maxBody database).index.toHandler t.unmatched
+def Api.toHandler (t : Api Guarded) (maxBody : Nat := defaultMaxBody)
+    (database : Option Tenant → Database := fun _ => .none) (authenticate : Authenticate := .none) :
+    StatelessHandler .std :=
+  (t.map fun guarded => guarded.answer authenticate maxBody database).index.toHandler t.unmatched
 
 /-- Serves `t` on `addr` until the server shuts down. -/
-def serve (t : Api Endpoint) (addr : Net.SocketAddress) (config : Http.Config := {})
-    (maxBody : Nat := defaultMaxBody) (database : Database := .none) : IO Unit :=
+def serve (t : Api Guarded) (addr : Net.SocketAddress) (config : Http.Config := {})
+    (maxBody : Nat := defaultMaxBody) (database : Option Tenant → Database := fun _ => .none)
+    (authenticate : Authenticate := .none) : IO Unit :=
   Async.block do
-    let server ← Server.serve addr (t.toHandler maxBody database) config
+    let server ← Server.serve addr (t.toHandler maxBody database authenticate) config
     server.waitShutdown
 
 end Espal
