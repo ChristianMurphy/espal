@@ -414,6 +414,28 @@ The guarantee breaks in these cases:
 
 HS384 is HMAC with SHA-384, which has no public key. Shor's algorithm breaks RSA and elliptic curves and doesn't apply to it. Grover's algorithm leaves a search for a random 384-bit key at about 2^192 steps. CNSA 2.0 names SHA-384 and SHA-512 as its hashes, and SHA-256 is outside it, which is why Espal doesn't accept HS256. A token is signed and never encrypted, so a recorded token gives a later attacker nothing new. This is the standard argument about HMAC, and no theorem here covers it.
 
+The algorithm comes from these standards:
+
+- HMAC is FIPS 198-1 and RFC 2104, and SHA-384 is FIPS 180-4. `auth-test` checks the binding against the SHA-384 results in RFC 4231.
+- The token format is RFC 7519 on RFC 7515, and HS384 with its key length is RFC 7518.
+
+[RFC 8725](https://www.rfc-editor.org/rfc/rfc8725), the best current practice for these tokens, has twelve rules. Espal meets some of them:
+
+| Rule | Status | How |
+|---|---|---|
+| 3.1 Verify the algorithm | Met | `verify` accepts HS384 alone, and a `Mac.Key` has no other use. |
+| 3.2 Use current algorithms | Partly | HS384 is current and `none` is refused. The rule also asks for algorithm agility, and a change of algorithm here is a change to the code. |
+| 3.3 Validate every operation | Met | `Jwt.mac_of_verify`. Espal reads no nested token. |
+| 3.4 Validate cryptographic inputs | Doesn't apply | The rule covers public keys, and HS384 has none. |
+| 3.5 Keys have enough entropy | Partly | `Mac.Key` requires 48 bytes. It can't check that they are random. |
+| 3.6 No compression before encryption | Doesn't apply | Espal encrypts no token. |
+| 3.7 Use UTF-8 | Met | A payload that isn't UTF-8 is refused, and the header is compared as bytes. |
+| 3.8 Validate issuer and subject | Not met | `iss` is ignored. `sub` must be text, and the app decides whether it names a real user. |
+| 3.9 Use and validate audience | Not met | `aud` is ignored. |
+| 3.10 Don't trust received claims | Met | A header with `kid`, `jku` or `x5u` is refused, so none is ever followed. |
+| 3.11 Use explicit typing | Partly | `typ` must be `JWT`. The rule recommends a type for each kind of token. |
+| 3.12 Rules for each kind exclude the others | Not yet needed | Espal issues one kind of token. Sessions and cursors will each need their own key or type. |
+
 What the token check leaves out:
 
 - `Mac.Key` checks a key's length and can't check that its bytes are random. A passphrase of 48 characters is a weak key.
