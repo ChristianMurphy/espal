@@ -69,6 +69,7 @@ Every app gets these unless it opts out. The numbers are starting points, and [l
 - **Collections.** Lists use keyset pagination, with 25 items by default and 100 at most. Espal signs each cursor and ties it to the filters and the tenant, and responses carry `Link` headers (RFC 8288). Filtering and sorting accept only fields the route declares. Every sort ends on a unique key, so pages never overlap. Keyset pages don't form a snapshot, so rows written between requests can appear or vanish.
 - **Errors.** Errors follow RFC 9457 problem details, and a validation error names the field that failed.
 - **Safe writes.** Updates check `ETag` against `If-Match` and answer `412` on a mismatch, as RFC 9110 allows. Writes accept idempotency keys, using the header from the IETF draft, which expired in April 2026 without becoming an RFC. Each type declares which fields a request can write and which a response can show.
+- **Signatures.** The goal is that no token, session or cursor Espal issues depends on an algorithm a quantum computer breaks. Espal signs them with HMAC-SHA256 under a key of at least 32 random bytes. An identity provider chooses its own algorithm, so [sign-in with OpenID Connect](#every-endpoint-checks-permission) is the exception.
 - **API description.** Espal generates an OpenAPI 3.2.1 description from the routes, and the TypeScript client comes from that description.
 
 Three entries on the OWASP API Security Top 10 (2023) map onto these defaults:
@@ -411,7 +412,14 @@ The guarantee breaks in these cases:
 
 `lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. `Jwt.sign` writes the same text PyJWT does for the same claims.
 
+HS256 is HMAC with SHA-256, which has no public key. Shor's algorithm breaks RSA and elliptic curves and doesn't apply to it. Grover's algorithm leaves a search for a random 256-bit key at about 2^128 steps. A token is signed and never encrypted, so a recorded token gives a later attacker nothing new. This is the standard argument about HMAC, and no theorem here covers it.
+
 What the token check leaves out:
+
+- `Mac.Key` checks a key's length and can't check that its bytes are random. A passphrase of 32 characters is a weak key.
+- OpenID Connect providers sign with RSA or elliptic curves today. Reading their tokens will mean trusting an algorithm a quantum computer breaks, for as long as a token lives.
+- Every service that verifies an HS256 token can also write one. A token that one service signs and others only verify needs a public-key signature. ML-DSA is the post-quantum one, and it needs OpenSSL 3.5.
+- A token travels in a header, so TLS in front of the app has to keep it secret.
 
 - OpenSSL computes the MAC, so Lean sees a function with no definition. No theorem says a MAC is hard to forge.
 - The comparison of two MACs is OpenSSL's `CRYPTO_memcmp`, and Lean doesn't check it against its definition. `auth-test` compares the two on arrays that differ in one byte.

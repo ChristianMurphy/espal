@@ -19,7 +19,12 @@ says that a MAC is hard to forge. That is an assumption about HMAC.
 function against the definition.
 
 A `Mac.Key` holds at least 32 bytes, the length RFC 7518 section 3.2 requires for HS256. A short
-key is one an attacker can find by trying candidates against one token.
+key is one an attacker can find by trying candidates against one token. The type checks the
+length and can't check that the bytes are random, so make a key from a random source and never
+from a passphrase.
+
+HMAC has no public key, so Shor's algorithm doesn't apply to it. Grover's algorithm leaves a
+search for a random 256-bit key at about `2 ^ 128` steps.
 
 A program that imports this module links with `-Wl,--allow-shlib-undefined`. See the package's
 lakefile for the reason.
