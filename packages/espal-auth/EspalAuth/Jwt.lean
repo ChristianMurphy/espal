@@ -62,7 +62,7 @@ structure Claims where
 /-- What `verify` holds a token to, and what `sign` writes into one. -/
 structure Rules where
   /-- The keys whose MAC `verify` accepts. -/
-  keys : List Mac.Key
+  keys : List (Mac.Key .accessToken)
   /-- Who signs the tokens, the `iss` claim. -/
   issuer : String
   /-- The service the tokens are for. A token's `aud` claim must hold it. -/
@@ -96,7 +96,7 @@ def signingInput (payload : String) : String :=
   lead ++ payload
 
 /-- The token with `payload` as its second part, signed with `key`. -/
-def signPayload (key : Mac.Key) (payload : ByteArray) : String :=
+def signPayload (key : Mac.Key .accessToken) (payload : ByteArray) : String :=
   let input := signingInput (Base64Url.encode payload)
   input ++ "." ++ Base64Url.encode (key.mac input.toUTF8)
 
@@ -167,7 +167,7 @@ def Payload.read? (payload : ByteArray) : Option Payload :=
   (parseBytes payload config).toOption.bind Payload.ofJson?
 
 /-- A token that carries `claims` with the rules' issuer and audience, signed with `key`. -/
-def sign (rules : Rules) (key : Mac.Key) (claims : Claims) : String :=
+def sign (rules : Rules) (key : Mac.Key .accessToken) (claims : Claims) : String :=
   signPayload key (compress (rules.toJson claims)).toUTF8
 
 /-- The claims of `token` at the time `seconds`, when one of the rules' keys gives its MAC and the
@@ -407,7 +407,7 @@ theorem checked_of_verify {rules : Rules} {seconds : Nat} {token : String} {clai
 /-! ## Statements -/
 
 /-- `verify` reads back what `sign` writes, with a key on the list and before the token expires. -/
-theorem verify_sign (rules : Rules) (key : Mac.Key) (claims : Claims) (seconds : Nat)
+theorem verify_sign (rules : Rules) (key : Mac.Key .accessToken) (claims : Claims) (seconds : Nat)
     (listed : key ∈ rules.keys) (live : seconds < claims.expires.toNat) :
     verify rules seconds (sign rules key claims) = .ok claims := by
   have same : ∀ message, ∃ k, k ∈ rules.keys ∧ sameBytes (k.mac message) (key.mac message) = true :=

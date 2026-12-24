@@ -915,8 +915,18 @@ info: 'Espal.Base64Url.encode_of_decode?' depends on axioms: [propext, Classical
 #print axioms Espal.Base64Url.encode_of_decode?
 
 /--
-info: Espal.Jwt.verify_sign (rules : Espal.Jwt.Rules) (key : Espal.Mac.Key) (claims : Espal.Jwt.Claims) (seconds : Nat)
-  (listed : key ∈ rules.keys) (live : seconds < claims.expires.toNat) :
+info: Espal.Mac.Kind.label_injective (first second : Espal.Mac.Kind) (same : first.label = second.label) : first = second
+-/
+#guard_msgs in
+#check Espal.Mac.Kind.label_injective
+
+/-- info: 'Espal.Mac.Kind.label_injective' does not depend on any axioms -/
+#guard_msgs in
+#print axioms Espal.Mac.Kind.label_injective
+
+/--
+info: Espal.Jwt.verify_sign (rules : Espal.Jwt.Rules) (key : Espal.Mac.Key Espal.Mac.Kind.accessToken)
+  (claims : Espal.Jwt.Claims) (seconds : Nat) (listed : key ∈ rules.keys) (live : seconds < claims.expires.toNat) :
   Espal.Jwt.verify rules seconds (Espal.Jwt.sign rules key claims) = Except.ok claims
 -/
 #guard_msgs in

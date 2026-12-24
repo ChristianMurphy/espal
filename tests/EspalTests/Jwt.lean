@@ -200,4 +200,40 @@ meta def named (issuer audience : String) : Option (String × List String) :=
 
 #guard (Mac.Key.ofSecret? (.wrap ⟨Array.replicate 47 7⟩)).isNone
 
+#guard (Mac.Root.ofSecret? (.wrap ⟨Array.replicate 48 7⟩)).map (toString ∘ repr) == some "<root>"
+
+#guard (Mac.Root.ofSecret? (.wrap ⟨Array.replicate 47 7⟩)).isNone
+
+/-! Each kind has its own label, and a key of one kind is no key of another. -/
+
+#guard
+  ([.accessToken, .session, .cursor, .csrf] : List Mac.Kind).map (·.label) ==
+    ["espal/access-token", "espal/session", "espal/cursor", "espal/csrf"]
+
+/--
+error: Application type mismatch: The argument
+  key
+has type
+  Mac.Key Mac.Kind.cursor
+but is expected to have type
+  Mac.Key Mac.Kind.accessToken
+in the application
+  Jwt.signPayload key
+-/
+#guard_msgs in
+example (key : Mac.Key .cursor) (payload : ByteArray) : String :=
+  Jwt.signPayload key payload
+
+/--
+error: Type mismatch
+  keys
+has type
+  List (Mac.Key Mac.Kind.session)
+but is expected to have type
+  List (Mac.Key Mac.Kind.accessToken)
+-/
+#guard_msgs in
+example (keys : List (Mac.Key .session)) : Jwt.Rules :=
+  { keys, issuer := "i", audience := "a" }
+
 end JwtTests

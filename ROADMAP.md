@@ -428,7 +428,15 @@ The guarantee breaks in these cases:
 - Base64url text has one spelling for each run of bytes, which `Base64Url.decode?_encode` and `Base64Url.encode_of_decode?` show. Nobody can respell a token's MAC or payload.
 - A `Mac.Key` holds at least 48 bytes, as RFC 7518 requires for HS384. A list of keys lets an app replace one.
 
-`lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. `Jwt.sign` writes the same text PyJWT does for the same claims.
+Each kind of signed value has its own key. `Mac.Kind` lists four kinds, which are access tokens, sessions, cursors and CSRF tokens. A `Mac.Key kind` signs values of one kind, and `Jwt.verify` takes access-token keys alone. Code that hands it a cursor key fails to compile.
+
+- An app keeps one `Mac.Root` of at least 48 bytes. `Mac.Root.key?` derives the key of a kind from it, with the counter-mode KDF of NIST SP 800-108 and HMAC-SHA384. The kind's label is the KDF's `Label`.
+- `Mac.Kind.label_injective` shows that two kinds never share a label, which SP 800-108 section 6.5 requires.
+- `Mac.keys` derives a kind's keys from a list of roots. An app that replaces its root lists the new one first, and keeps the old one until what it signed has expired.
+- `Mac.Key.ofSecret?` makes an access-token key from a raw secret, for tokens that another system signs. No other kind takes a raw secret.
+- Sessions, cursors and CSRF tokens have keys and no format yet.
+
+`lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. It checks the KDF against keys that Python's `cryptography` package derived. `Jwt.sign` writes the same text PyJWT does for the same claims.
 
 HS384 is HMAC with SHA-384, which has no public key. Shor's algorithm breaks RSA and elliptic curves and doesn't apply to it. Grover's algorithm leaves a search for a random 384-bit key at about 2^192 steps. CNSA 2.0 names SHA-384 and SHA-512 as its hashes, and SHA-256 is outside it, which is why Espal doesn't accept HS256. A token is signed and never encrypted, so a recorded token gives a later attacker nothing new. This is the standard argument about HMAC, and no theorem here covers it.
 
@@ -436,12 +444,13 @@ The algorithm comes from these standards:
 
 - HMAC is FIPS 198-1 and RFC 2104, and SHA-384 is FIPS 180-4. `auth-test` checks the binding against the SHA-384 results in RFC 4231.
 - The token format is RFC 7519 on RFC 7515, and HS384 with its key length is RFC 7518.
+- The key of each kind comes from the counter-mode KDF of [NIST SP 800-108r1](https://csrc.nist.gov/pubs/sp/800/108/r1/upd1/final). NIST SP 800-133r2 section 6.2.2 names that publication for deriving a key from a stored key.
 
 [RFC 8725](https://www.rfc-editor.org/rfc/rfc8725), the best current practice for these tokens, has twelve rules. This table says how Espal stands on each:
 
 | Rule | Status | How |
 |---|---|---|
-| 3.1 Verify the algorithm | Met | `verify` accepts HS384 alone, and a `Mac.Key` has no other use. |
+| 3.1 Verify the algorithm | Met | `verify` accepts HS384 alone, and a `Mac.Key` computes no other MAC. |
 | 3.2 Use current algorithms | Met, with one fixed algorithm | HS384 is current and `none` is refused. The rule also asks for algorithm agility. Espal fixes one algorithm that holds across uses, so that no token chooses its own, and a change of algorithm is a release of Espal. |
 | 3.3 Validate every operation | Met | `Jwt.mac_of_verify`. Espal reads no nested token. |
 | 3.4 Validate cryptographic inputs | Doesn't apply | The rule covers public keys, and HS384 has none. |
@@ -452,7 +461,7 @@ The algorithm comes from these standards:
 | 3.9 Use and validate audience | Met | `aud` is required and must hold the rules' audience, by `Jwt.mac_of_verify`. |
 | 3.10 Don't trust received claims | Met | A header with `kid`, `jku` or `x5u` is refused, so none is ever followed. |
 | 3.11 Use explicit typing | Partly | `typ` must be `JWT`. The rule recommends a type for each kind of token. |
-| 3.12 Rules for each kind exclude the others | Not yet needed | Espal issues one kind of token. Sessions and cursors will each need their own key or type. |
+| 3.12 Rules for each kind exclude the others | Met by keys | `verify` takes access-token keys alone, and each other kind derives its own key from the root. Access tokens are the one kind with a format so far. |
 
 What the token check leaves out:
 
@@ -463,6 +472,8 @@ What the token check leaves out:
 - A token travels in a header, so TLS in front of the app has to keep it secret.
 
 - OpenSSL computes the MAC, so Lean sees a function with no definition. No theorem says a MAC is hard to forge.
+- OpenSSL computes the KDF too. No theorem says that two kinds get different keys, or that one kind's key tells nothing about another's. Those are the standard claims about the KDF, and `auth-test` checks that one root gives four different keys.
+- An app can pass its root's bytes to `Mac.Key.ofSecret?` as a raw access-token key. The types don't stop that, and every other kind's key would then derive from a key that signs tokens.
 - The comparison of two MACs is OpenSSL's `CRYPTO_memcmp`, and Lean doesn't check it against its definition. `auth-test` compares the two on arrays that differ in one byte.
 - The clock gets no leeway. A header with `kid`, or without `typ`, is refused.
 - The issuer and the audience are compared as exact text. `verify` doesn't normalize a URL, so `https://issuer.example` and `https://issuer.example/` are two issuers.
