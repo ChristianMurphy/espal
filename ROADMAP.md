@@ -69,6 +69,7 @@ Every app gets these unless it opts out. The numbers are starting points, and [l
 - **Collections.** Lists use keyset pagination, with 25 items by default and 100 at most. Espal signs each cursor and ties it to the filters and the tenant, and responses carry `Link` headers (RFC 8288). Filtering and sorting accept only fields the route declares. Every sort ends on a unique key, so pages never overlap. Keyset pages don't form a snapshot, so rows written between requests can appear or vanish.
 - **Errors.** Errors follow RFC 9457 problem details, and a validation error names the field that failed.
 - **Safe writes.** Updates check `ETag` against `If-Match` and answer `412` on a mismatch, as RFC 9110 allows. Writes accept idempotency keys, using the header from the IETF draft, which expired in April 2026 without becoming an RFC. Each type declares which fields a request can write and which a response can show.
+- **Signatures.** The goal is that every token, session and cursor Espal issues uses algorithms that NIST approves, at the sizes the NSA's CNSA 2.0 suite names. Those are SHA-384 or SHA-512, AES-256, ML-DSA-87 and ML-KEM-1024, and no quantum computer is known to break them. Espal signs with HMAC-SHA384 under a key of at least 48 random bytes. An identity provider chooses its own algorithm, so [sign-in with OpenID Connect](#every-endpoint-checks-permission) is the exception.
 - **API description.** Espal generates an OpenAPI 3.2.1 description from the routes, and the TypeScript client comes from that description.
 
 Three entries on the OWASP API Security Top 10 (2023) map onto these defaults:
@@ -400,6 +401,57 @@ The guarantee breaks in these cases:
 - The permission rules themselves are wrong. The rules are the specification, so tests check them against examples.
 - A permission depends on data, such as a teacher seeing only their own classes. That needs query scoping in the manner of [tenant isolation](#tenant-isolation), not only a check at the door.
 - Sign-in can fail in its own ways. Tests cover password hashing, session key rotation, token checks for OpenID Connect, and limits on sign-in attempts, which live outside the process.
+
+`espal-auth` reads a JSON Web Token signed with HS384. `Jwt.verify` takes a `Jwt.Rules`, the time in seconds and the token, and gives the subject, the tenant and the expiry. The rules hold the keys, the issuer and the audience. A token is refused unless its `iss` equals that issuer and its `aud` holds that audience, and a token that lacks one of the two claims is refused. No endpoint uses it yet.
+
+- `verify` accepts one header, `{"alg":"HS384","typ":"JWT"}`, and compares it as text. It never reads an algorithm from a token, so a token that names `none`, HS256 or any other algorithm is refused.
+- `Jwt.mac_of_verify` shows that an accepted token carries the MAC of its own header and payload under a listed key. It also shows that the payload names the rules' issuer and lists the rules' audience. `verify` checks the MAC before it parses the payload, so the JSON parser reads only signed bytes.
+- `Jwt.expires_of_verify` shows that no token is accepted at or after its `exp`. `Jwt.verify_sign` shows that `verify` reads back what `Jwt.sign` writes.
+- Base64url text has one spelling for each run of bytes, which `Base64Url.decode?_encode` and `Base64Url.encode_of_decode?` show. Nobody can respell a token's MAC or payload.
+- A `Mac.Key` holds at least 48 bytes, as RFC 7518 requires for HS384. A list of keys lets an app replace one.
+
+`lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. `Jwt.sign` writes the same text PyJWT does for the same claims.
+
+HS384 is HMAC with SHA-384, which has no public key. Shor's algorithm breaks RSA and elliptic curves and doesn't apply to it. Grover's algorithm leaves a search for a random 384-bit key at about 2^192 steps. CNSA 2.0 names SHA-384 and SHA-512 as its hashes, and SHA-256 is outside it, which is why Espal doesn't accept HS256. A token is signed and never encrypted, so a recorded token gives a later attacker nothing new. This is the standard argument about HMAC, and no theorem here covers it.
+
+The algorithm comes from these standards:
+
+- HMAC is FIPS 198-1 and RFC 2104, and SHA-384 is FIPS 180-4. `auth-test` checks the binding against the SHA-384 results in RFC 4231.
+- The token format is RFC 7519 on RFC 7515, and HS384 with its key length is RFC 7518.
+
+[RFC 8725](https://www.rfc-editor.org/rfc/rfc8725), the best current practice for these tokens, has twelve rules. This table says how Espal stands on each:
+
+| Rule | Status | How |
+|---|---|---|
+| 3.1 Verify the algorithm | Met | `verify` accepts HS384 alone, and a `Mac.Key` has no other use. |
+| 3.2 Use current algorithms | Met, with one fixed algorithm | HS384 is current and `none` is refused. The rule also asks for algorithm agility. Espal fixes one algorithm that holds across uses, so that no token chooses its own, and a change of algorithm is a release of Espal. |
+| 3.3 Validate every operation | Met | `Jwt.mac_of_verify`. Espal reads no nested token. |
+| 3.4 Validate cryptographic inputs | Doesn't apply | The rule covers public keys, and HS384 has none. |
+| 3.5 Keys have enough entropy | Partly | `Mac.Key` requires 48 bytes. It can't check that they are random. |
+| 3.6 No compression before encryption | Doesn't apply | Espal encrypts no token. |
+| 3.7 Use UTF-8 | Met | A payload that isn't UTF-8 is refused, and the header is compared as bytes. |
+| 3.8 Validate issuer and subject | Met for `iss` | `iss` must equal the rules' issuer, by `Jwt.mac_of_verify`. `sub` must be text, and the app decides whether it names a real user. |
+| 3.9 Use and validate audience | Met | `aud` is required and must hold the rules' audience, by `Jwt.mac_of_verify`. |
+| 3.10 Don't trust received claims | Met | A header with `kid`, `jku` or `x5u` is refused, so none is ever followed. |
+| 3.11 Use explicit typing | Partly | `typ` must be `JWT`. The rule recommends a type for each kind of token. |
+| 3.12 Rules for each kind exclude the others | Not yet needed | Espal issues one kind of token. Sessions and cursors will each need their own key or type. |
+
+What the token check leaves out:
+
+- `Mac.Key` checks a key's length and can't check that its bytes are random. A passphrase of 48 characters is a weak key.
+- OpenID Connect providers sign with RSA or elliptic curves today. Reading their tokens will mean trusting an algorithm a quantum computer breaks, for as long as a token lives.
+- Every service that verifies an HS384 token can also write one. A token that one service signs and others only verify needs a public-key signature. CNSA 2.0 names ML-DSA-87 for that, and it needs OpenSSL 3.5.
+- HS256 is the most common algorithm for these tokens, and a token another system signs with it is refused.
+- A token travels in a header, so TLS in front of the app has to keep it secret.
+
+- OpenSSL computes the MAC, so Lean sees a function with no definition. No theorem says a MAC is hard to forge.
+- The comparison of two MACs is OpenSSL's `CRYPTO_memcmp`, and Lean doesn't check it against its definition. `auth-test` compares the two on arrays that differ in one byte.
+- The clock gets no leeway. A header with `kid`, or without `typ`, is refused.
+- The issuer and the audience are compared as exact text. `verify` doesn't normalize a URL, so `https://issuer.example` and `https://issuer.example/` are two issuers.
+- One `Jwt.Rules` names one issuer and one audience. An app that accepts tokens from two issuers calls `verify` once for each.
+- `verify` works over lists of characters. A version over bytes, with a benchmark, is still to come.
+- A program that imports `EspalAuth` links with `-Wl,--allow-shlib-undefined`. OpenSSL uses newer glibc symbols than the glibc Lean links with.
+- The C file doesn't run under the sanitizers yet.
 
 ### Background jobs run at least once
 

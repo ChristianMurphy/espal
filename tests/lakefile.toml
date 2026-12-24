@@ -19,7 +19,14 @@ leanOptions = { autoImplicit = false, warningAsError = true }
 [[lean_exe]]
 name = "postgres-test"
 root = "PostgresTest"
+moreLinkArgs = ["-Wl,--allow-shlib-undefined"]
 
 [[lean_exe]]
 name = "postgres-bench"
 root = "PostgresBench"
+moreLinkArgs = ["-Wl,--allow-shlib-undefined"]
+
+[[lean_exe]]
+name = "auth-test"
+root = "AuthTest"
+moreLinkArgs = ["-Wl,--allow-shlib-undefined"]

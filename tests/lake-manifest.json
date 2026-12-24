@@ -50,7 +50,7 @@
    "inherited": true,
    "dir": "../packages/espal-auth",
    "copy": false,
-   "configFile": "lakefile.toml"},
+   "configFile": "lakefile.lean"},
   {"type": "path",
    "scope": "",
    "name": "«espal-page»",

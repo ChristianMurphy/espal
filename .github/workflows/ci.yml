@@ -41,10 +41,11 @@ jobs:
           persist-credentials: false
 
       # espal-postgres compiles a C binding against libpq's headers and links the shared library.
-      - name: Install libpq
+      # espal-auth does the same with OpenSSL's libcrypto.
+      - name: Install libpq and OpenSSL
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q libpq-dev
+          sudo apt-get install -y -q libpq-dev libssl-dev
 
       # Builds with warnings as errors, runs `lake test` and `lake lint`, and re-checks every
       # declaration with Lean's kernel checker. lean-action's nanoda step expects a `[package]`
@@ -64,6 +65,11 @@ jobs:
         env:
           ESPAL_TEST_DATABASE: host=127.0.0.1 port=5432 dbname=espal_test user=espal_test password=espal_test
         run: lake exe postgres-test
+
+      # `lake test` checks at compile time, and OpenSSL computes a MAC in compiled C.
+      - name: Test espal-auth against OpenSSL
+        working-directory: tests
+        run: lake exe auth-test
 
       # Lean links with its own toolchain, which has no sanitizer runtimes. So this builds the C
       # binding and a stress program with the system compiler, and runs them under
