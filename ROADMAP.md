@@ -69,7 +69,7 @@ Every app gets these unless it opts out. The numbers are starting points, and [l
 - **Collections.** Lists use keyset pagination, with 25 items by default and 100 at most. Espal signs each cursor and ties it to the filters and the tenant, and responses carry `Link` headers (RFC 8288). Filtering and sorting accept only fields the route declares. Every sort ends on a unique key, so pages never overlap. Keyset pages don't form a snapshot, so rows written between requests can appear or vanish.
 - **Errors.** Errors follow RFC 9457 problem details, and a validation error names the field that failed.
 - **Safe writes.** Updates check `ETag` against `If-Match` and answer `412` on a mismatch, as RFC 9110 allows. Writes accept idempotency keys, using the header from the IETF draft, which expired in April 2026 without becoming an RFC. Each type declares which fields a request can write and which a response can show.
-- **Signatures.** The goal is that no token, session or cursor Espal issues depends on an algorithm a quantum computer breaks. Espal signs them with HMAC-SHA256 under a key of at least 32 random bytes. An identity provider chooses its own algorithm, so [sign-in with OpenID Connect](#every-endpoint-checks-permission) is the exception.
+- **Signatures.** The goal is that every token, session and cursor Espal issues uses algorithms that NIST approves, at the sizes the NSA's CNSA 2.0 suite names. Those are SHA-384 or SHA-512, AES-256, ML-DSA-87 and ML-KEM-1024, and no quantum computer is known to break them. Espal signs with HMAC-SHA384 under a key of at least 48 random bytes. An identity provider chooses its own algorithm, so [sign-in with OpenID Connect](#every-endpoint-checks-permission) is the exception.
 - **API description.** Espal generates an OpenAPI 3.2.1 description from the routes, and the TypeScript client comes from that description.
 
 Three entries on the OWASP API Security Top 10 (2023) map onto these defaults:
@@ -402,23 +402,24 @@ The guarantee breaks in these cases:
 - A permission depends on data, such as a teacher seeing only their own classes. That needs query scoping in the manner of [tenant isolation](#tenant-isolation), not only a check at the door.
 - Sign-in can fail in its own ways. Tests cover password hashing, session key rotation, token checks for OpenID Connect, and limits on sign-in attempts, which live outside the process.
 
-`espal-auth` reads a JSON Web Token signed with HS256. `Jwt.verify` takes a list of keys, the time in seconds and the token, and gives the subject, the tenant and the expiry. No endpoint uses it yet.
+`espal-auth` reads a JSON Web Token signed with HS384. `Jwt.verify` takes a list of keys, the time in seconds and the token, and gives the subject, the tenant and the expiry. No endpoint uses it yet.
 
-- `verify` accepts one header, `{"alg":"HS256","typ":"JWT"}`, and compares it as text. It never reads an algorithm from a token, so a token that names `none` or another algorithm is refused.
+- `verify` accepts one header, `{"alg":"HS384","typ":"JWT"}`, and compares it as text. It never reads an algorithm from a token, so a token that names `none`, HS256 or any other algorithm is refused.
 - `Jwt.mac_of_verify` shows that an accepted token carries the MAC of its own header and payload under a listed key. `verify` checks the MAC before it parses the payload, so the JSON parser reads only signed bytes.
 - `Jwt.expires_of_verify` shows that no token is accepted at or after its `exp`. `Jwt.verify_sign` shows that `verify` reads back what `Jwt.sign` writes.
 - Base64url text has one spelling for each run of bytes, which `Base64Url.decode?_encode` and `Base64Url.encode_of_decode?` show. Nobody can respell a token's MAC or payload.
-- A `Mac.Key` holds at least 32 bytes, as RFC 7518 requires. A list of keys lets an app replace one.
+- A `Mac.Key` holds at least 48 bytes, as RFC 7518 requires for HS384. A list of keys lets an app replace one.
 
 `lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. `Jwt.sign` writes the same text PyJWT does for the same claims.
 
-HS256 is HMAC with SHA-256, which has no public key. Shor's algorithm breaks RSA and elliptic curves and doesn't apply to it. Grover's algorithm leaves a search for a random 256-bit key at about 2^128 steps. A token is signed and never encrypted, so a recorded token gives a later attacker nothing new. This is the standard argument about HMAC, and no theorem here covers it.
+HS384 is HMAC with SHA-384, which has no public key. Shor's algorithm breaks RSA and elliptic curves and doesn't apply to it. Grover's algorithm leaves a search for a random 384-bit key at about 2^192 steps. CNSA 2.0 names SHA-384 and SHA-512 as its hashes, and SHA-256 is outside it, which is why Espal doesn't accept HS256. A token is signed and never encrypted, so a recorded token gives a later attacker nothing new. This is the standard argument about HMAC, and no theorem here covers it.
 
 What the token check leaves out:
 
-- `Mac.Key` checks a key's length and can't check that its bytes are random. A passphrase of 32 characters is a weak key.
+- `Mac.Key` checks a key's length and can't check that its bytes are random. A passphrase of 48 characters is a weak key.
 - OpenID Connect providers sign with RSA or elliptic curves today. Reading their tokens will mean trusting an algorithm a quantum computer breaks, for as long as a token lives.
-- Every service that verifies an HS256 token can also write one. A token that one service signs and others only verify needs a public-key signature. ML-DSA is the post-quantum one, and it needs OpenSSL 3.5.
+- Every service that verifies an HS384 token can also write one. A token that one service signs and others only verify needs a public-key signature. CNSA 2.0 names ML-DSA-87 for that, and it needs OpenSSL 3.5.
+- HS256 is the most common algorithm for these tokens, and a token another system signs with it is refused.
 - A token travels in a header, so TLS in front of the app has to keep it secret.
 
 - OpenSSL computes the MAC, so Lean sees a function with no definition. No theorem says a MAC is hard to forge.

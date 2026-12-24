@@ -4,7 +4,7 @@ import Espal
 
 /-!
 Tests for `espal-auth` that run OpenSSL, which `lake test` can't, since it checks at compile time
-and the MAC is compiled C. `lake exe auth-test` checks `hmacSha256` against the test cases of
+and the MAC is compiled C. `lake exe auth-test` checks `hmacSha384` against the test cases of
 RFC 4231, `sameBytes` against Lean's own comparison, and `Jwt.verify` against tokens that PyJWT
 2.15.0 and Python's `hmac` module made.
 -/
@@ -28,23 +28,23 @@ def unhex (text : String) : ByteArray :=
 def filled (count : Nat) (byte : UInt8) : ByteArray :=
   ⟨Array.replicate count byte⟩
 
-/-- RFC 4231 test cases 1 to 4, 6 and 7, as key, message and HMAC-SHA256. Case 5 truncates the
+/-- RFC 4231 test cases 1 to 4, 6 and 7, as key, message and HMAC-SHA384. Case 5 truncates the
 MAC, which Espal doesn't. -/
 def vectors : List (ByteArray × ByteArray × String) :=
   [(filled 20 0x0b, "Hi There".toUTF8,
-      "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"),
+      "afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6"),
     ("Jefe".toUTF8, "what do ya want for nothing?".toUTF8,
-      "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"),
+      "af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649"),
     (filled 20 0xaa, filled 50 0xdd,
-      "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"),
+      "88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27"),
     (unhex "0102030405060708090a0b0c0d0e0f10111213141516171819", filled 50 0xcd,
-      "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"),
+      "3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb"),
     (filled 131 0xaa, "Test Using Larger Than Block-Size Key - Hash Key First".toUTF8,
-      "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"),
+      "4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952"),
     (filled 131 0xaa,
       ("This is a test using a larger than block-size key and a larger than block-size data. " ++
           "The key needs to be hashed before being used by the HMAC algorithm.").toUTF8,
-      "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2")]
+      "6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e")]
 
 /-- Pseudo-random bytes from a linear congruential generator, and its next state. -/
 def randomBytes (state count : Nat) : ByteArray × Nat :=
@@ -75,62 +75,64 @@ def sameBytesAgrees : IO Unit := do
     check s!"sameBytes should refuse a shorter array, at {size} bytes"
         (size == 0 || !sameBytes a (a.extract 0 (size - 1)))
 
-/-- A key from 32 bytes of text. -/
+/-- A key from 48 bytes of text. -/
 def keyOf (text : String) : IO Mac.Key :=
   match Mac.Key.ofSecret? (.wrap text.toUTF8) with
   | some key => pure key
   | none => throw (IO.userError s!"a key of {text.utf8ByteSize} bytes was refused")
 
-/-- The header PyJWT writes for HS256, which is the one header `verify` accepts. -/
+/-- The header PyJWT writes for HS384, which is the one header `verify` accepts. -/
 def head : String :=
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+  "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9"
 
 /-- `{"sub":"ada","tenant":"acme","exp":4102444800}` from PyJWT, signed with `key`. -/
 def plain : String :=
   head ++ ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ" ++
-    ".eSeQ4vNmxUPw-x4mbgeGpwIx8Lgte_jx7zxEzLHYCN8"
+    ".lYiklZSew2sWchqPlkUIWZpQgGytxhHxBoULQxQS3paMnCsxGPKYGSp0EcD2OS6F"
 
 /-- The same claims with `iss`, `aud`, `iat`, `nbf` of 1700000000, a nested object and a name
 with escapes, from PyJWT. -/
 def extra : String :=
   head ++
     ".eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlIiwic3ViIjoiYWRhIiwiYXVkIjpbImEiLCJiIl0sImlhdCI6MTcwMDAwMDAwMCwibmJmIjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAsInRlbmFudCI6ImFjbWUiLCJyb2xlcyI6eyJhZG1pbiI6dHJ1ZSwibiI6WzEsMi41LG51bGxdfSwibmFtZSI6IkFkYSBcdTAwZTlcdTRlMmQgXCJxXCIifQ" ++
-    ".Ap4bJZArRCy4on6jW2PA9R-AcdK5DVOh4ANExmtRLtc"
+    ".RN-SlqQ56CPuHol9AypGjBu1RKy-U7bAcV78E-nR9-oFsxjHTEQK9g6SziBEXmlS"
 
 /-- Tokens `verify` must refuse with `key`, each with the refusal and what is wrong with it. The
 ones after `kid` carry a valid MAC under `key`. -/
 def refused : List (String × Jwt.Refusal × String) :=
   [("eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.",
       .malformed, "the algorithm none"),
-    ("eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.69YA1lOi9jQwiKTo-kbMhAAsLw8eGQZMsCFXnNYWkans6M7AHE5uF-HwcHp8TBtG",
-      .malformed, "the algorithm HS384"),
-    ("eyJhbGciOiJIUzI1NiIsImtpZCI6IjEiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.ykQEz86TNnL1Gck8LDDKi8bAOnraGHywLhe1YWHjI_k",
+    ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.lfk72dp62ocCV09-KIzLddPaoirl2VRC29T1F4OUeCY",
+      .malformed, "the algorithm HS256"),
+    ("eyJhbGciOiJIUzUxMiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.QjstS6iieK8u9YudTd1LbaVZnCDUnOhqzx9i9N0lWFORhKJzYds1N97iVjnEWTSv8ipwW6lWtUpY8tSFV4R-dQ",
+      .malformed, "the algorithm HS512"),
+    ("eyJhbGciOiJIUzM4NCIsImtpZCI6IjEiLCJ0eXAiOiJKV1QifQ.eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.6c7lUqo_X4FhJLxAB5feHjVkdvYDI3SHgKlLBMjnZs33o_vivHWLnC4Os0OSsiPH",
       .malformed, "a header with kid"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.BroRYWX2aFMk4DzPmO9lWBdodQs4gt5s43bp8kicLts",
+        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwfQ.SSnnphgdWA_HxvNBuLh2Nln_UIQmKJLQqhQDEDBT1U0sI-xcUcsS03nA-oan8mhc",
       .forged, "a MAC under another key"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJleHAiOjQxMDI0NDQ4MDB9.PoTWVBJDTgsg3kJyxx7wBtDhIsBRXY03TUPmOCJQLPQ",
+        ".eyJzdWIiOiJhZGEiLCJleHAiOjQxMDI0NDQ4MDB9.pOMofd1W6HB37l3fddDnN0EY35QDo3UeXypTV6ujcF-kksvCs5vhZo3pQIIYamBA",
       .claims, "no tenant"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiIiLCJleHAiOjQxMDI0NDQ4MDB9.pHHZ7Wzi198nGsabvKdaSxSTgmnW8FFyZzz0qhzXRiw",
+        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiIiLCJleHAiOjQxMDI0NDQ4MDB9.ujf_pn5XDBzU8fZ6QzA0yiGHOUE3DdmKAmSKyWkmwQ0QFUufoeuoqetd-UoCBgsl",
       .claims, "an empty tenant"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwLjV9.5ZFi9-7pimkaL818ysum0bvZtSNXe-sReiG6zjokam4",
+        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjo0MTAyNDQ0ODAwLjV9.0_onFVsJJkEwQZA5Jjrj0_tVvnGbLk5kvBWUzDEZlAw36HRW0Mf5ik0mvpTCH7NY",
       .claims, "an exp with a fraction"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjoiNDEwMjQ0NDgwMCJ9.CdWA1Lm7BkFpXI80nuNs7kWMBd8AivDmzuKAoYqqOVg",
+        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjoiNDEwMjQ0NDgwMCJ9.vVIaOupxHm7QxRp2AdPs0xioIHK-CC7ZQVSb73NUFvgDc34Vg19dLMIPVTTlXgNJ",
       .claims, "an exp as text"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjoxODQ0Njc0NDA3MzcwOTU1MTYxNn0.YUYmFQdnSfD9_pCvamnL3Tr1KU_Cr72uqyJCFh-ua1Y",
+        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwiZXhwIjoxODQ0Njc0NDA3MzcwOTU1MTYxNn0.jsLs47E3zNqmXYYEtbcliD50dNEKDAfZYunvzRH2plgTLvrOsDfgkd6YRsy2Xm5K",
       .claims, "an exp of 2 ^ 64"),
     (head ++
-        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwidGVuYW50IjoiZXZpbCIsImV4cCI6NDEwMjQ0NDgwMH0.jdjjxot_GGmSzEN-PHKleyie-LRP1JG95nPH5vtSydc",
+        ".eyJzdWIiOiJhZGEiLCJ0ZW5hbnQiOiJhY21lIiwidGVuYW50IjoiZXZpbCIsImV4cCI6NDEwMjQ0NDgwMH0.iB5S0LiEkvsRV5Vk7qFkcrexY9YRwj4Pp2OFOe8Ou5wzY6LYI020ePoL42q_1etJ",
       .claims, "two tenant claims"),
-    (head ++ ".bm90IGpzb24.pjibvby1zku6MmzImL1sWOc_bH7V6ynJpxnsRjcTGmI", .claims,
-      "a payload that isn't JSON"),
+    (head ++ ".bm90IGpzb24.WcjZSLkcUNcWtKzrpXT5ozO7PukDNXa8NfzqN9IlWfj2q16DC94rf6X9A79GhBM6",
+      .claims, "a payload that isn't JSON"),
     (head ++
-        ".eyJzdWIiOiL_IiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.aCWNtnRCA1AwkVk0MQXm-toQ6vFXS6EgrKT2hmFH9vA",
+        ".eyJzdWIiOiL_IiwidGVuYW50IjoiYWNtZSIsImV4cCI6NDEwMjQ0NDgwMH0.BQreziHWSgaJwvdIsfHb8-81NtEBgJnzzM2lDr3dOEI-u_NUu4EGiJRfxztuUc1N",
       .claims, "a payload that isn't UTF-8")]
 
 /-- The outcome of `verify` as text, for a failure message. -/
@@ -154,10 +156,10 @@ def refuses (result : Except Jwt.Refusal Jwt.Claims) (refusal : Jwt.Refusal) : B
   | .error found => found == refusal
 
 def tokens : IO Unit := do
-  let key ← keyOf "0123456789abcdef0123456789abcdef"
-  let other ← keyOf "fedcba9876543210fedcba9876543210"
+  let key ← keyOf "0123456789abcdef0123456789abcdef0123456789abcdef"
+  let other ← keyOf "fedcba9876543210fedcba9876543210fedcba9876543210"
   let now := 1800000000
-  check "a key of 31 bytes should be refused" (Mac.Key.ofSecret? (.wrap (filled 31 7))).isNone
+  check "a key of 47 bytes should be refused" (Mac.Key.ofSecret? (.wrap (filled 47 7))).isNone
   -- Tokens from PyJWT verify, and `sign` writes the same text PyJWT does.
   let read := Jwt.verify [key] now plain
   check s!"PyJWT's token should verify, got {outcome read}" (accepts read "ada" "acme" 4102444800)
@@ -195,18 +197,16 @@ def tokens : IO Unit := do
       throw (IO.userError s!"a change at character {at_} should be refused")
     | .error _ =>
       pure ()
-  -- Another spelling of the same MAC is refused: padding, or spare bits that aren't zero.
+  -- A padded MAC is refused. A MAC of 48 bytes has no spare bits to set.
   check "a padded MAC should be refused" (refuses (Jwt.verify [key] now (plain ++ "=")) .malformed)
-  check "a MAC with spare bits set should be refused"
-      (refuses (Jwt.verify [key] now ((plain.dropEnd 1).toString ++ "9")) .malformed)
   check "a token with a fourth part should be refused"
       (refuses (Jwt.verify [key] now (plain ++ ".x")) .malformed)
   check "the empty text should be refused" (refuses (Jwt.verify [key] now "") .malformed)
 
 public def main : IO UInt32 := do
   for (key, message, mac) in vectors do
-    let found := hmacSha256 key message
-    check s!"hmacSha256 should give {mac} for a message of {message.size} bytes"
+    let found := hmacSha384 key message
+    check s!"hmacSha384 should give {mac} for a message of {message.size} bytes"
         (found.data == (unhex mac).data)
   sameBytesAgrees
   tokens

@@ -77,7 +77,7 @@ meta def decoded (text : String) : Option String :=
 #guard (Base64Url.decode? "Zm9").isNone
 
 -- The one header `verify` accepts is this JSON text, and no other spelling of it.
-#guard Jwt.lead == encoded "{\"alg\":\"HS256\",\"typ\":\"JWT\"}" ++ "."
+#guard Jwt.lead == encoded "{\"alg\":\"HS384\",\"typ\":\"JWT\"}" ++ "."
 
 -- A token splits at the header and at the next `.`.
 #guard Jwt.parts? (Jwt.lead ++ "abc.def") == some ("abc", "def")
@@ -150,8 +150,8 @@ meta def read (payload : String) : Option (String × String × UInt64 × Nat) :=
 #guard (read "").isNone
 
 -- A key prints without its bytes.
-#guard (Mac.Key.ofSecret? (.wrap ⟨Array.replicate 32 7⟩)).map (toString ∘ repr) == some "<key>"
+#guard (Mac.Key.ofSecret? (.wrap ⟨Array.replicate 48 7⟩)).map (toString ∘ repr) == some "<key>"
 
-#guard (Mac.Key.ofSecret? (.wrap ⟨Array.replicate 31 7⟩)).isNone
+#guard (Mac.Key.ofSecret? (.wrap ⟨Array.replicate 47 7⟩)).isNone
 
 end JwtTests

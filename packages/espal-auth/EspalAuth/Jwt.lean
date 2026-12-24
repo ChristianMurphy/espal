@@ -14,12 +14,12 @@ public import Json.Printer
 public import Json.RoundTrip
 
 /-!
-# JSON Web Tokens signed with HS256
+# JSON Web Tokens signed with HS384
 
 A token names who a request is from and whose rows it may touch. `Jwt.sign` writes one, and
 `Jwt.verify` reads one against a list of keys and the time in seconds.
 
-`verify` accepts the tokens of RFC 7519 that carry one exact header, `{"alg":"HS256","typ":"JWT"}`.
+`verify` accepts the tokens of RFC 7519 that carry one exact header, `{"alg":"HS384","typ":"JWT"}`.
 It compares the header as text and never reads an algorithm from it. A token that names another
 algorithm, or `none`, is refused as malformed, as is one with a `kid` or without `typ`.
 
@@ -65,10 +65,10 @@ inductive Refusal where
   | expired
   deriving Repr, DecidableEq
 
-/-- The one header `verify` accepts, `{"alg":"HS256","typ":"JWT"}` in base64url, and the `.` after
+/-- The one header `verify` accepts, `{"alg":"HS384","typ":"JWT"}` in base64url, and the `.` after
 it. -/
 def lead : String :=
-  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+  "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9."
 
 /-- The text a MAC covers, which is the header, a `.` and the payload in base64url. -/
 def signingInput (payload : String) : String :=
