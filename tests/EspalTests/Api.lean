@@ -25,11 +25,12 @@ def updateUser (_ : Public) (id : Nat) : Text :=
 def showPost (_ : Public) (slug : String) (id : Nat) : Text :=
   s!"post {id} {slug}"
 
-/-- The text of an endpoint that answers without a body, which is what these handlers build. -/
-def text (endpoint : Endpoint) : Option String :=
-  match endpoint with
-  | .noBody run => String.fromUTF8? (run [] {}).value.body
-  | .withBody _ _ => none
+/-- The text of an open endpoint that answers without a body, which is what these handlers
+build. -/
+def text (guarded : Guarded) : Option String :=
+  match guarded with
+  | .open (.noBody run) => String.fromUTF8? (run [] {}).value.body
+  | _ => none
 
 /-! The same path under two methods is fine, and the arguments of `showPost` come in a different
 order from its captures. -/
@@ -69,14 +70,14 @@ info: Bench.pathTo_showPost (slug : String) (id : Nat) (h_slug : unlinkable slug
           segs :=
             [PathSeg.lit "users" ⋯, PathSeg.capture "id" CaptureKind.nat, PathSeg.lit "posts" ⋯,
               PathSeg.capture "slug" CaptureKind.string] },
-        Endpoint.ofRead (showPost { } slug id))
+        Guarded.open (Endpoint.ofRead (showPost { } slug id)))
 -/
 #guard_msgs in
 #check Bench.pathTo_showPost
 
 example (id : Nat) :
     (matchTable Bench.routes .get (pathTo showUser id)).map (·.2) =
-      some (.ofRead (showUser {} id)) := by
+      some (.open (.ofRead (showUser {} id))) := by
   rw [Bench.pathTo_showUser]
   rfl
 
@@ -161,7 +162,7 @@ api Twice where
 
 /--
 error: handler `noAccess` takes no access value, so nothing says who may call it.
-Add `(_ : Public)` as its first argument for a public endpoint.
+Add `(_ : Public)` as its first argument for a public endpoint, or `(member : Member)` for one that needs a member.
 -/
 #guard_msgs in
 api NoAccess where
@@ -169,7 +170,7 @@ api NoAccess where
 
 /--
 error: handler `wrongAccess` takes no access value, so nothing says who may call it.
-Add `(_ : Public)` as its first argument for a public endpoint.
+Add `(_ : Public)` as its first argument for a public endpoint, or `(member : Member)` for one that needs a member.
 -/
 #guard_msgs in
 api WrongAccess where

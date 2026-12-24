@@ -207,7 +207,8 @@ the request gets `500` with no detail about the cause. -/
       Async.block <|
           ContextAsync.run do
             let response ←
-              (Bench.toHandler (database := database)).onRequest ((Request.get uri).body body)
+              (Bench.toHandler (database := fun _ => database)).onRequest
+                  ((Request.get uri).body body)
             let text ←
               match ← response.body.recv with
               | some chunk =>

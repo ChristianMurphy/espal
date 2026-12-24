@@ -57,6 +57,8 @@ structure Head where
   ifMatch : List String := []
   /-- Every value of the `If-None-Match` header, in the order the request sent them. -/
   ifNoneMatch : List String := []
+  /-- Every value of the `Authorization` header, in the order the request sent them. -/
+  authorization : List String := []
   deriving Inhabited, Repr
 
 /-- What a route does once its path matched. -/
@@ -132,6 +134,25 @@ def Reply.internalError : Reply :=
   ⟨500, "application/problem+json",
     "{\"type\":\"/problems/internal\",\"title\":\"The server failed to answer\",\"status\":500}".toUTF8,
     []⟩
+
+/-- The `401` reply for a request that names no member, as an RFC 9457 problem. It gives no
+reason, so a caller can't tell an expired token from a forged one. The `WWW-Authenticate` header
+names the `Bearer` scheme, as RFC 9110 requires of a `401`. -/
+def Reply.unauthorized : Reply :=
+  ⟨401, "application/problem+json",
+    "{\"type\":\"/problems/unauthorized\",\"title\":\"The request names no member\",\"status\":401}".toUTF8,
+    [("www-authenticate", "Bearer")]⟩
+
+/-- The token of a request that sends one `Authorization` header with the `Bearer` scheme. The
+scheme's letter case makes no difference, as RFC 9110 says, and one space follows it. The token is
+the rest of the value, unchanged. -/
+def Head.bearer? (head : Head) : Option String :=
+  match head.authorization with
+  | [value] =>
+    let chars := value.toList
+    if (String.ofList (chars.take 7)).toLower == "bearer " then some (String.ofList (chars.drop 7))
+    else none
+  | _ => none
 
 /-- `s` as a JSON string, with its quotes. -/
 def jsonString (s : String) : String :=

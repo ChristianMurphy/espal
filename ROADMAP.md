@@ -223,7 +223,7 @@ The idempotency key table records a tenant with each key. Postgres fills the col
 
 What is still to come:
 
-- No request gets a tenant yet. Authentication will build it from the signed-in session.
+- A request gets its tenant from a bearer token, as [every endpoint checks permission](#every-endpoint-checks-permission) describes. The server picks the tenant's database outside the model, so a test covers that step and no theorem does.
 - A query for a tenant reaches 74 to 88 percent of the rate without one on four connections, since its texts aren't prepared. The [results](bench/results/postgres/2026-12-05-cloud-4vcpu/README.md) have the numbers.
 
 Every fault test in [load testing](#load-testing-and-behavior-under-faults) also counts cross-tenant reads. The target is zero.
@@ -394,6 +394,24 @@ The guarantee has these gaps:
 
 Each endpoint declares the permission it needs, and the `api` macro rejects an endpoint that declares none. A public endpoint says so explicitly. The handler receives a value that only the permission check can construct, so a handler that skips the check fails to compile.
 
+Two access values exist. `Public` marks an endpoint anyone may call. `Member` marks one that needs a signed-in member, and it holds the member's tenant and subject. Its constructor is private to one module, so a handler can't write one.
+
+`serve` takes an `authenticate` function, which reads a request's head and gives an identity or none. For a members-only route the server runs it first.
+
+- `Guarded.admit_refused` shows that a request with no identity gets `401`, and the handler never runs.
+- `Guarded.admit_member` shows that the handler gets a member with the identity's tenant and subject.
+- `Guarded.admit_open` shows that a public endpoint never authenticates.
+- The handler's statements then run against that tenant's database. `serve` takes a function from a tenant to a database, and `Pool.database` is one.
+- `Jwt.authenticate` is an `authenticate` function for bearer tokens. `Jwt.identity_of_authenticate` shows that its identity comes from a token `Jwt.verify` accepts at the clock's second. It logs why it refused a token, and never the token.
+- The `401` reply gives no reason, and carries `WWW-Authenticate: Bearer`.
+
+What this leaves out:
+
+- The server passes the identity from `admit` to the endpoint and to the database in three lines outside the model. A test checks which tenant's database each statement reaches.
+- `Guarded.admit` and `Guarded.reply` accept any `authenticate` function or identity. Code that calls them with its own runs a members-only route as whoever it names. No theorem says that only the server admits a member.
+- `authenticate` runs against the database of no tenant, so a lookup it makes sees no tenant's rows under row-level security.
+- A `Member` says who the request is from. It grants no permission beyond its tenant, and roles and policies come later.
+
 The [spikes](#spikes-and-a-baseline) try cedar-lean as the permission engine. Cedar's Lean model proves three things. It denies a request unless a policy permits it. A forbid policy beats any permit. Its policy validator is sound. Cedar checks its Rust engine against that model with differential tests.
 
 The guarantee breaks in these cases:
@@ -402,7 +420,7 @@ The guarantee breaks in these cases:
 - A permission depends on data, such as a teacher seeing only their own classes. That needs query scoping in the manner of [tenant isolation](#tenant-isolation), not only a check at the door.
 - Sign-in can fail in its own ways. Tests cover password hashing, session key rotation, token checks for OpenID Connect, and limits on sign-in attempts, which live outside the process.
 
-`espal-auth` reads a JSON Web Token signed with HS384. `Jwt.verify` takes a `Jwt.Rules`, the time in seconds and the token, and gives the subject, the tenant and the expiry. The rules hold the keys, the issuer and the audience. A token is refused unless its `iss` equals that issuer and its `aud` holds that audience, and a token that lacks one of the two claims is refused. No endpoint uses it yet.
+`espal-auth` reads a JSON Web Token signed with HS384. `Jwt.verify` takes a `Jwt.Rules`, the time in seconds and the token, and gives the subject, the tenant and the expiry. The rules hold the keys, the issuer and the audience. A token is refused unless its `iss` equals that issuer and its `aud` holds that audience, and a token that lacks one of the two claims is refused.
 
 - `verify` accepts one header, `{"alg":"HS384","typ":"JWT"}`, and compares it as text. It never reads an algorithm from a token, so a token that names `none`, HS256 or any other algorithm is refused.
 - `Jwt.mac_of_verify` shows that an accepted token carries the MAC of its own header and payload under a listed key. It also shows that the payload names the rules' issuer and lists the rules' audience. `verify` checks the MAC before it parses the payload, so the JSON parser reads only signed bytes.

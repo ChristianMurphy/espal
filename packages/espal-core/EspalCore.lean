@@ -11,6 +11,7 @@ public import EspalCore.Costs
 public import EspalCore.ETag
 public import EspalCore.Effect
 public import EspalCore.EffectRun
+public import EspalCore.Guarded
 public import EspalCore.Handler
 public import EspalCore.IfNoneMatch
 public import EspalCore.Interleaving

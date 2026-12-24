@@ -225,7 +225,7 @@ def put (ifMatch : List String) (rows : Rows) : Option (UInt16 × Option String 
   | none => none
   | some (_, endpoint) =>
     let (reply, after) :=
-      (endpoint.reply [] { contentType := some "application/json", ifMatch }
+      (endpoint.reply none [] { contentType := some "application/json", ifMatch }
             "{\"text\":\"new\"}".toUTF8).eval
         { clock := 0, answers := [.ok rows] }
     some (reply.status, (reply.headers.find? (·.1 == "etag")).map (·.2), after.sent)
@@ -254,19 +254,19 @@ statement. -/
 
 #guard
   ((matchTable Notes.routes .delete ["notes", "7"]).map fun m =>
-      (m.2.reply [] {} .empty).value.status) ==
+      (m.2.reply none [] {} .empty).value.status) ==
     some 428
 
 #guard
   ((matchTable Notes.routes .delete ["notes", "7"]).map fun m =>
-      (m.2.reply [] { ifMatch := ["*"] } .empty).value.status) ==
+      (m.2.reply none [] { ifMatch := ["*"] } .empty).value.status) ==
     some 200
 
 /-! A handler may take a key and a precondition. The key is checked first. -/
 
 def replaceStatus (head : Head) : Option UInt16 :=
   (matchTable Notes.routes .post ["notes", "7", "replace"]).map fun m =>
-    (m.2.reply [] head .empty).value.status
+    (m.2.reply none [] head .empty).value.status
 
 #guard replaceStatus {} == some 400
 

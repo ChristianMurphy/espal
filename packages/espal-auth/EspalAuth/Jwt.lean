@@ -7,7 +7,7 @@ module
 
 public import EspalAuth.Base64Url
 public import EspalAuth.Mac
-public import EspalCore.Tenant
+public import EspalCore.Guarded
 public import Json.Number
 public import Json.Parser
 public import Json.Printer
@@ -34,6 +34,10 @@ A payload needs `iss`, `sub` and `tenant` as text and `exp` as a whole number of
 `2 ^ 64`. Its `aud` is one text or a list of texts, as RFC 7519 allows. `iss` must equal the rules'
 issuer, and `aud` must hold the rules' audience. `nbf` is honored when present, and the clock gets
 no leeway.
+
+`Jwt.authenticate` is the `Authenticate` a server takes. It reads the bearer token of a request at
+the clock's second, and `Jwt.identity_of_authenticate` shows that the identity it gives comes from
+a token `verify` accepts.
 
 Several keys let an app replace one. It signs with the new key and lists both until the old
 tokens expire.
@@ -186,6 +190,21 @@ def verify (rules : Rules) (seconds : Nat) (token : String) : Except Refusal Cla
               else if seconds < read.claims.expires.toNat then .ok read.claims else .error .expired
       else .error .forged
     | _, _ => .error .malformed
+
+/-- The `Authenticate` that reads a bearer token against `rules`, at the clock's second. A request
+without one bearer token names nobody. A token that `verify` refuses names nobody, and the refusal
+is logged without the token. -/
+def authenticate (rules : Rules) : Authenticate := fun head =>
+  match head.bearer? with
+  | none => pure none
+  | some token => do
+    let clock ← now
+    match verify rules (clock / 1000) token with
+    | .ok claims =>
+      pure (some ⟨claims.tenant, claims.subject⟩)
+    | .error refusal =>
+      log s!"refused a bearer token: {repr refusal}"
+      pure none
 
 /-! ## Lemmas -/
 
@@ -424,5 +443,25 @@ theorem mac_of_verify {rules : Rules} {seconds : Nat} {token : String} {claims :
   refine ⟨key, listed, payloadBytes, read, ?_, found, rfl, issued, meant⟩
   rw [join_of_parts? split, signPayload, Base64Url.encode_of_decode? payloadDecoded, same,
     Base64Url.encode_of_decode? macDecoded]
+
+/-- An identity from `authenticate` comes from a bearer token that `verify` accepts at the clock's
+second, and holds that token's tenant and subject. -/
+theorem identity_of_authenticate (rules : Rules) (head : Head) (world after : World)
+    (identity : Identity)
+    (accepted : (authenticate rules head).eval world = (some identity, after)) :
+    ∃ token claims,
+      head.bearer? = some token ∧
+        verify rules (world.clock / 1000) token = .ok claims ∧
+        identity = ⟨claims.tenant, claims.subject⟩ := by
+  unfold authenticate at accepted
+  split at accepted
+  · simp at accepted
+  · rename_i token sent
+    simp only [Eff.eval_bind, Eff.eval_now] at accepted
+    split at accepted
+    · rename_i claims verified
+      simp only [Eff.eval_pure, Prod.mk.injEq, Option.some.injEq] at accepted
+      exact ⟨token, claims, sent, verified, accepted.1.symm⟩
+    · simp [Eff.eval_bind] at accepted
 
 end Espal.Jwt

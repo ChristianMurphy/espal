@@ -102,8 +102,9 @@ info: ApiQueryTests.Site.pathTo_rows :
   matchTable Site.routes Std.Http.Method.get (pathTo rows) =
     some
       ({ method := Std.Http.Method.get, segs := [PathSeg.lit "queries" ⋯] },
-        Endpoint.noBody fun query head =>
-          withIfNoneMatch head (withQuery query "queries" fun queries => ToAnswer.answer (rows { } queries)))
+        Guarded.open
+          (Endpoint.noBody fun query head =>
+            withIfNoneMatch head (withQuery query "queries" fun queries => ToAnswer.answer (rows { } queries))))
 -/
 #guard_msgs in
 #check Site.pathTo_rows
@@ -125,7 +126,7 @@ info: ApiQueryTests.Site.pathTo_rows :
 
 /--
 info: ApiQueryTests.Site.linkTo_search (q : String) (page : Nat) (exact : Option Bool) (head : Head) (bytes : ByteArray) :
-  Option.map (fun m => m.snd.reply (linkTo search q page exact).query head bytes)
+  Option.map (fun m => m.snd.reply none (linkTo search q page exact).query head bytes)
       (matchTable Site.routes Std.Http.Method.get (linkTo search q page exact).path) =
     some ((Endpoint.ofRead (search { } q page exact)).reply [] head bytes)
 -/
@@ -134,7 +135,7 @@ info: ApiQueryTests.Site.linkTo_search (q : String) (page : Nat) (exact : Option
 
 /--
 info: ApiQueryTests.Site.linkTo_addNote (id : Nat) (draft : Bool) (head : Head) (bytes : ByteArray) :
-  Option.map (fun m => m.snd.reply (linkTo addNote id draft).query head bytes)
+  Option.map (fun m => m.snd.reply none (linkTo addNote id draft).query head bytes)
       (matchTable Site.routes Std.Http.Method.post (linkTo addNote id draft).path) =
     some ((Endpoint.ofBody fun note => addNote { } id draft note).reply [] head bytes)
 -/
@@ -151,7 +152,7 @@ info: '_private.EspalTests.ApiQuery.0.ApiQueryTests.Site.linkTo_addNote' depends
 
 example (q : String) (page : Nat) :
     (matchTable Site.routes .get (linkTo search q page none).path).map
-        (fun m => m.2.reply (linkTo search q page none).query {} .empty) =
+        (fun m => m.2.reply none (linkTo search q page none).query {} .empty) =
       some (ToAnswer.answer (search {} q page none)) :=
   Site.linkTo_search q page none {} .empty
 
@@ -192,7 +193,7 @@ api Odd where
 
 #guard
   ((matchTable Odd.routes .get ["halve"]).map fun m =>
-      (m.2.reply [("n", "9")] {} .empty).value.body) ==
+      (m.2.reply none [("n", "9")] {} .empty).value.body) ==
     some "4".toUTF8
 
 /--
@@ -208,7 +209,7 @@ Hint: Type class instance resolution failures can be inspected with the `set_opt
 
 /--
 info: ApiQueryTests.Odd.linkTo_echoBytes (bytes : Nat) (contentType : String) (head : Head) (bytes' : ByteArray) :
-  Option.map (fun m => m.snd.reply (linkTo echoBytes bytes contentType).query head bytes')
+  Option.map (fun m => m.snd.reply none (linkTo echoBytes bytes contentType).query head bytes')
       (matchTable Odd.routes Std.Http.Method.get (linkTo echoBytes bytes contentType).path) =
     some ((Endpoint.ofRead (echoBytes { } bytes contentType)).reply [] head bytes')
 -/

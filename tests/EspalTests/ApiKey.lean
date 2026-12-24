@@ -113,7 +113,7 @@ def post (path : List String) (keys : List String) (world : World := { clock := 
   | none => none
   | some (_, endpoint) =>
     let (reply, after) :=
-      (endpoint.reply query { contentType := some "application/json", idempotencyKeys := keys }
+      (endpoint.reply none query { contentType := some "application/json", idempotencyKeys := keys }
             "{\"name\":\"tea\"}".toUTF8).eval
         world
     (String.fromUTF8? reply.body).map fun text => ((reply.status, text), after)
@@ -147,7 +147,7 @@ is no part of the scope, which holds the path as the row wrote it. -/
 
 #guard
   ((matchTable Shop.routes .put ["scope", "7"]).bind fun m =>
-      String.fromUTF8? (m.2.reply [] { idempotencyKeys := ["k"] } .empty).value.body) ==
+      String.fromUTF8? (m.2.reply none [] { idempotencyKeys := ["k"] } .empty).value.body) ==
     some "7 PUT /scope/:id"
 
 /-! A request with no key, two keys or an empty key gets `400`, and the handler sends nothing. -/
@@ -175,7 +175,7 @@ A link to a handler leaves the key out, as it leaves out the body. -/
 
 /--
 info: ApiKeyTests.Shop.linkTo_pay (id : Nat) (tip : Option Nat) (head : Head) (bytes : ByteArray) :
-  Option.map (fun m => m.snd.reply (linkTo pay id tip).query head bytes)
+  Option.map (fun m => m.snd.reply none (linkTo pay id tip).query head bytes)
       (matchTable Shop.routes Std.Http.Method.post (linkTo pay id tip).path) =
     some
       ((Endpoint.noBody fun query head =>
