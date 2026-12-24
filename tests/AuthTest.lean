@@ -76,7 +76,7 @@ def sameBytesAgrees : IO Unit := do
         (size == 0 || !sameBytes a (a.extract 0 (size - 1)))
 
 /-- A key from 48 bytes of text. -/
-def keyOf (text : String) : IO Mac.Key :=
+def keyOf (text : String) : IO (Mac.Key .accessToken) :=
   match Mac.Key.ofSecret? (.wrap text.toUTF8) with
   | some key => pure key
   | none => throw (IO.userError s!"a key of {text.utf8ByteSize} bytes was refused")
@@ -293,6 +293,95 @@ def tokens : IO Unit := do
   check "a second space before the token should name nobody"
       ((named 1800000000000 ["Bearer  " ++ plain]).1.isNone)
 
+/-- Roots, labels and the keys that the counter-mode KDF of NIST SP 800-108 gives with
+HMAC-SHA384. Python's `cryptography` 50.0.1 computed them, and one HMAC over the counter, the
+label, a zero byte and the length gives the same bytes. The last root is longer than a block. -/
+def derived : List (ByteArray × String × String) :=
+  let text := "0123456789abcdef0123456789abcdef0123456789abcdef".toUTF8
+  let counted : ByteArray := ⟨(Array.range 48).map (·.toUInt8)⟩
+  let long := filled 131 0xaa
+  [(text, "espal/access-token",
+      "d252eba4f002df2915829acb5b970bf44c31a54c825ba9658464cf6141e7d5f7fa6bc7e6a65915e01be81078616b4a71"),
+    (text, "espal/session",
+      "d73bef2c6e600dd785923a896e8bf8f2e9711cc9d061b5324d4d63b199550177e32eedaed5352280fe6a1b794345cde7"),
+    (text, "espal/cursor",
+      "e8de8ae1338b4680841c36f806c03e083f847893fd639199481b07c7bc1b874839dcccd522cee973dada24d38d72f5ae"),
+    (text, "espal/csrf",
+      "89a174684264879c08b5ffaf1b293b1eb4e4cedcd5cbe2018a58144508b3197da5cd282f7892000dcde6c6353fa7cd34"),
+    (text, "",
+      "6493a03468537149bf06c8a13ad4a5ce8f31eea8235fc37b6f45c59cfb49159f36b1d3e6c69e9a86be10ef47a85745ea"),
+    (counted, "espal/access-token",
+      "e5913becfec01760853f74145cf3f3693b6705fe69b9be9796c93a3a14c9aad3f4e39a5680d1e805a6ab156a4e9aeae7"),
+    (counted, "espal/cursor",
+      "50096e31298f18df9ea2ee72907db61b9ed0aa82cacff60b357d3143600efaf97590f8db567a64d59a9f6b89d0bd26a4"),
+    (long, "espal/session",
+      "2e2cb8e2c012169b489cda192cdbda75a23c57bce4ba1f930eced0263bbcb5ce53fdf48d039034ed8c6a2bec0c0baf6a"),
+    (long, "espal/csrf",
+      "27b833910eb17ca6ce8c059a1863eddcf7481aa5b16cefe08df31405cc3cfaa7d3501b3967f1e9e998a0ee7b6353e250")]
+
+/-- The bytes of the key of `kind` that `root` gives. -/
+def keyBytes (root : Mac.Root) (kind : Mac.Kind) : IO ByteArray :=
+  match root.key? kind with
+  | some key => pure key.secret.reveal
+  | none => throw (IO.userError s!"the root gave no key for {repr kind}")
+
+def kinds : IO Unit := do
+  for (root, label, key) in derived do
+    let found := kbkdfSha384 root label.toUTF8
+    check
+        s!"kbkdfSha384 should give {key} for the label {label.quote} and a root of {root.size} bytes"
+        (found.data == (unhex key).data)
+  check "an empty root should give no bytes" ((kbkdfSha384 .empty "espal/cursor".toUTF8).size == 0)
+  check "a root of one byte should give 48 bytes"
+      ((kbkdfSha384 (filled 1 7) "espal/cursor".toUTF8).size == 48)
+  check "a root of 47 bytes should be refused" (Mac.Root.ofSecret? (.wrap (filled 47 7))).isNone
+  let text := "0123456789abcdef0123456789abcdef0123456789abcdef"
+  let some root := Mac.Root.ofSecret? (.wrap text.toUTF8)
+    | throw (IO.userError "a root of 48 bytes was refused")
+  let some old := Mac.Root.ofSecret? (.wrap (filled 131 0xaa))
+    | throw (IO.userError "a root of 131 bytes was refused")
+  -- Each kind's key is the KDF's result for the kind's label, and the four differ.
+  let all : List Mac.Kind := [.accessToken, .session, .cursor, .csrf]
+  let mut seen : List (Array UInt8) := []
+  for kind in all do
+    let bytes ← keyBytes root kind
+    check s!"the key for {repr kind} should be the KDF's result for {kind.label}"
+        (bytes.data == (kbkdfSha384 text.toUTF8 kind.label.toUTF8).data)
+    check s!"the key for {repr kind} should hold 48 bytes" (bytes.size == 48)
+    check s!"the key for {repr kind} should differ from the root and the other kinds' keys"
+        (bytes.data != text.toUTF8.data && !seen.contains bytes.data)
+    seen := bytes.data :: seen
+  check "the session key should be the vector's"
+      ((← keyBytes root .session).data ==
+        (unhex
+            "d73bef2c6e600dd785923a896e8bf8f2e9711cc9d061b5324d4d63b199550177e32eedaed5352280fe6a1b794345cde7").data)
+  -- A list of roots gives its keys in the roots' order.
+  let listed := (Mac.keys [root, old] .csrf).map (·.secret.reveal.data)
+  check "two roots should give two keys, the first root's first"
+      (listed ==
+        [(unhex
+              "89a174684264879c08b5ffaf1b293b1eb4e4cedcd5cbe2018a58144508b3197da5cd282f7892000dcde6c6353fa7cd34").data,
+          (unhex
+              "27b833910eb17ca6ce8c059a1863eddcf7481aa5b16cefe08df31405cc3cfaa7d3501b3967f1e9e998a0ee7b6353e250").data])
+  -- A token signed with the derived access-token key verifies under it. The root used as a raw
+  -- key is another key, and so is the old root's.
+  let some signing := root.key? .accessToken
+    | throw (IO.userError "the root gave no access-token key")
+  let some raw := Mac.Key.ofSecret? (.wrap text.toUTF8)
+    | throw (IO.userError "a raw key of 48 bytes was refused")
+  let some tenant := Tenant.ofString? "acme" | throw (IO.userError "acme should be a tenant")
+  let rules : Jwt.Rules := ⟨Mac.keys [root, old] .accessToken, issuer, "api"⟩
+  let token := Jwt.sign rules signing ⟨"ada", tenant, 4102444800⟩
+  check "a token under the derived key should verify"
+      (accepts (Jwt.verify rules 1800000000 token) "ada" "acme" 4102444800)
+  check "the root as a raw key should refuse the token"
+      (refuses (Jwt.verify { rules with keys := [raw] } 1800000000 token) .forged)
+  check "the old root's key alone should refuse the token"
+      (refuses (Jwt.verify { rules with keys := Mac.keys [old] .accessToken } 1800000000 token)
+        .forged)
+  check "a token under the raw key should be refused by the derived keys"
+      (refuses (Jwt.verify rules 1800000000 plain) .forged)
+
 public def main : IO UInt32 := do
   for (key, message, mac) in vectors do
     let found := hmacSha384 key message
@@ -300,5 +389,6 @@ public def main : IO UInt32 := do
         (found.data == (unhex mac).data)
   sameBytesAgrees
   tokens
+  kinds
   IO.println "auth-test: every check passed"
   return 0

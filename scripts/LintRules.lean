@@ -82,12 +82,13 @@ A binding to a C library replaces no definition, so its test runs it against the
 The five `Espal.Postgres.Raw` functions are the libpq binding. `lake exe postgres-test` in `tests/`
 runs them against a Postgres server.
 
-`Espal.hmacSha384` and `Espal.sameBytes` call OpenSSL. `lake exe auth-test` in `tests/` checks the
-first against the test cases of RFC 4231, and compares the second with its definition.
+`Espal.hmacSha384`, `Espal.kbkdfSha384` and `Espal.sameBytes` call OpenSSL. `lake exe auth-test` in
+`tests/` checks the first against the test cases of RFC 4231 and the second against keys that
+Python's `cryptography` package derived. It compares the third with its definition.
 -/
 public def uncheckedAllowed : NameSet :=
   [`Espal.Postgres.Raw.connect, `Espal.Postgres.Raw.send, `Espal.Postgres.Raw.sendBatch,
-        `Espal.Postgres.Raw.next, `Espal.Postgres.Raw.close, `Espal.hmacSha384,
+        `Espal.Postgres.Raw.next, `Espal.Postgres.Raw.close, `Espal.hmacSha384, `Espal.kbkdfSha384,
         `Espal.sameBytes].foldl
     (·.insert ·) NameSet.empty
 
