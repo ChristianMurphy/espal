@@ -434,7 +434,23 @@ Each kind of signed value has its own key. `Mac.Kind` lists four kinds, which ar
 - `Mac.Kind.label_injective` shows that two kinds never share a label, which SP 800-108 section 6.5 requires.
 - `Mac.keys` derives a kind's keys from a list of roots. An app that replaces its root lists the new one first, and keeps the old one until what it signed has expired.
 - `Mac.Key.ofSecret?` makes an access-token key from a raw secret, for tokens that another system signs. No other kind takes a raw secret.
-- Sessions, cursors and CSRF tokens have keys and no format yet.
+- Sessions and CSRF tokens have keys and no format yet.
+
+A pagination cursor is signed with the cursor key. `Cursor.sign` takes a `Cursor.Scope`, an expiry in seconds and a position, and `Cursor.verify` gives the position back. The scope holds the tenant, the collection's name and the filters. The server builds it from each request and never reads it from the cursor.
+
+- The MAC covers the scope, the expiry and the position. A cursor sent for another tenant, to another collection or with other filters has the wrong MAC and is refused.
+- `Cursor.message_injective` shows that two different scopes, expiries or positions never give the MAC the same input. Each text in the scope ends with a mark that the text can't hold, so no byte moves from one filter into the next.
+- `Cursor.mac_of_verify` shows that an accepted cursor is exactly one that `Cursor.sign` writes for the request's scope under a listed key, with an expiry after the time. `Cursor.verify_sign` shows that `verify` reads back what `sign` writes.
+- The client holds the expiry and the position in base64url and can read both. The position is the last row's sort key, which the response already showed.
+- `auth-test` replays one cursor against other scopes, such as another tenant or a byte moved between two filters, and checks `sign` against cursors that Python's `hmac` module wrote.
+
+What the cursor check leaves out:
+
+- No list endpoint makes a cursor yet. The query layer still has to build the scope and the position, and to answer a refused cursor with a `400`.
+- A sort on a column that the response hides would show that column's value in the cursor. Such a list needs an encrypted cursor, which Espal doesn't have.
+- The caller picks the lifetime. A cursor outlives a change to the user's permissions until it expires, so each page still runs the permission check and the tenant's row policy.
+- The filters are compared in the order the server writes them. Two requests with the same filters in another order need the server to sort them first.
+- `verify` works over lists of bytes and characters. A version over byte arrays, with a benchmark, is still to come.
 
 `lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. It checks the KDF against keys that Python's `cryptography` package derived. `Jwt.sign` writes the same text PyJWT does for the same claims.
 
@@ -461,7 +477,7 @@ The algorithm comes from these standards:
 | 3.9 Use and validate audience | Met | `aud` is required and must hold the rules' audience, by `Jwt.mac_of_verify`. |
 | 3.10 Don't trust received claims | Met | A header with `kid`, `jku` or `x5u` is refused, so none is ever followed. |
 | 3.11 Use explicit typing | Partly | `typ` must be `JWT`. The rule recommends a type for each kind of token. |
-| 3.12 Rules for each kind exclude the others | Met by keys | `verify` takes access-token keys alone, and each other kind derives its own key from the root. Access tokens are the one kind with a format so far. |
+| 3.12 Rules for each kind exclude the others | Met by keys | `verify` takes access-token keys alone, and each other kind derives its own key from the root. A cursor is also no token by its shape, since it has two parts and a token has three. |
 
 What the token check leaves out:
 

@@ -234,47 +234,6 @@ theorem append_of_isPrefixOf? {front all rest : List Char}
         simp [same, ih found]
       · cases found
 
-theorem split_dot (payload mac : List Char) (plain : ∀ c ∈ payload, c ≠ '.') :
-    (payload ++ '.' :: mac).takeWhile (· != '.') = payload ∧
-      (payload ++ '.' :: mac).dropWhile (· != '.') = '.' :: mac := by
-  induction payload with
-  | nil => simp
-  | cons c payload
-    ih =>
-    have hc : (c != '.') = true := by simpa using plain c (by simp)
-    have ih := ih fun d hd => plain d (by simp [hd])
-    simp [hc, ih.1, ih.2]
-
-theorem digit_mem (value : Nat) : Base64Url.digit value ∈ Base64Url.alphabet := by
-  unfold Base64Url.digit
-  rw [List.getD_eq_getElem?_getD]
-  cases h : Base64Url.alphabet[value]? with
-  | none => decide
-  | some c => exact List.mem_of_getElem? h
-
-theorem encodeList_plain (bytes : List UInt8) : ∀ c ∈ Base64Url.encodeList bytes, c ≠ '.' := by
-  have dot : '.' ∉ Base64Url.alphabet := by decide
-  have each : ∀ value, Base64Url.digit value ≠ '.' := fun value same => dot (same ▸ digit_mem value)
-  induction bytes using Base64Url.encodeList.induct with
-  | case1 a b c rest ih =>
-    intro d hd
-    simp only [Base64Url.encodeList, List.mem_cons] at hd
-    rcases hd with rfl | rfl | rfl | rfl | hd
-    · exact each _
-    · exact each _
-    · exact each _
-    · exact each _
-    · exact ih d hd
-  | case2 a b =>
-    intro d hd
-    simp only [Base64Url.encodeList, List.mem_cons, List.not_mem_nil, or_false] at hd
-    rcases hd with rfl | rfl | rfl <;> exact each _
-  | case3 a =>
-    intro d hd
-    simp only [Base64Url.encodeList, List.mem_cons, List.not_mem_nil, or_false] at hd
-    rcases hd with rfl | rfl <;> exact each _
-  | case4 => simp [Base64Url.encodeList]
-
 /-- A token splits into the payload and MAC it was joined from. -/
 theorem parts?_join (payload : ByteArray) (mac : String) :
     parts? (signingInput (Base64Url.encode payload) ++ "." ++ mac) =
@@ -282,7 +241,7 @@ theorem parts?_join (payload : ByteArray) (mac : String) :
   simp only [parts?, signingInput, String.toList_append, List.append_assoc, isPrefixOf?_append,
     Base64Url.encode, String.toList_ofList]
   have dot : ".".toList = ['.'] := rfl
-  have split := split_dot _ mac.toList (encodeList_plain payload.data.toList)
+  have split := Base64Url.split_dot _ mac.toList (Base64Url.encodeList_plain payload.data.toList)
   rw [dot, List.singleton_append, split.1, split.2]
   simp
 

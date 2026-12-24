@@ -1,0 +1,381 @@
+/-
+Copyright (c) 2026 Christian Murphy. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Christian Murphy
+-/
+module
+
+public import EspalAuth.Base64Url
+public import EspalAuth.Mac
+public import EspalCore.Tenant
+
+/-!
+# Signed pagination cursors
+
+A cursor says where the next page of a list starts. `Cursor.sign` writes one, and `Cursor.verify`
+reads one against the request's `Cursor.Scope` and the time in seconds.
+
+A cursor is its expiry and position in base64url, a `.`, and a MAC in base64url. The MAC covers
+`Cursor.message`, which is the scope, the expiry and the position. The server builds the scope
+from each request and never reads it from the cursor. So a cursor sent with other filters, to
+another collection or for another tenant has the wrong MAC.
+
+`Cursor.message_injective` shows that two different scopes, expiries or positions never give the
+MAC the same input. `Cursor.mac_of_verify` shows that an accepted cursor is one that `sign` writes
+for this scope under a listed key, and that it hasn't expired. `Cursor.verify_sign` shows that
+`verify` reads back what `sign` writes.
+
+A cursor is signed and not encrypted, so a client can read the position. No theorem says that a MAC
+is hard to forge.
+-/
+
+@[expose] public section
+
+namespace Espal.Cursor
+
+/-- What a cursor is tied to. A cursor made for one scope is refused for any other. -/
+structure Scope where
+  /-- Whose rows the list holds, or `none` for a list outside every tenant. -/
+  tenant : Option Tenant
+  /-- The list's name, such as its route. -/
+  collection : String
+  /-- The names and values of the filters and the sort order, in the order the server writes
+  them. -/
+  filters : List (String × String)
+  deriving DecidableEq, Repr
+
+/-- Why `verify` refused a cursor. -/
+inductive Refusal where
+  /-- The text isn't two base64url parts joined by a `.`, or holds no expiry. -/
+  | malformed
+  /-- No key gives the MAC for this scope. -/
+  | forged
+  /-- The time is at or after the cursor's expiry. -/
+  | expired
+  deriving Repr, DecidableEq
+
+/-- `bytes` with an end mark. A `0` ends the frame, and a `0` or `1` inside is written as two
+bytes that start with `1`, so no frame is the start of another. -/
+def frame : List UInt8 → List UInt8
+  | [] => [0]
+  | byte :: rest =>
+    if byte = 0 then 1 :: 1 :: frame rest
+    else if byte = 1 then 1 :: 2 :: frame rest else byte :: frame rest
+
+/-- A text's UTF-8 bytes in a frame. -/
+def text (value : String) : List UInt8 :=
+  frame value.toUTF8.data.toList
+
+/-- The filters, each after a `1`, and a `0` at the end. -/
+def filterBytes : List (String × String) → List UInt8
+  | [] => [0]
+  | (name, value) :: rest => 1 :: (text name ++ (text value ++ filterBytes rest))
+
+/-- A tenant after a `1`, or a `0` for none. -/
+def tenantBytes : Option Tenant → List UInt8
+  | none => [0]
+  | some tenant => 1 :: text tenant.id
+
+/-- A scope as bytes. No scope's bytes are the start of another's. -/
+def Scope.bytes (scope : Scope) : List UInt8 :=
+  tenantBytes scope.tenant ++ (text scope.collection ++ filterBytes scope.filters)
+
+/-- The lowest `count` base-256 digits of `value`, the highest first. -/
+def digits : Nat → Nat → List UInt8
+  | 0, _ => []
+  | count + 1, value => digits count (value / 256) ++ [(value % 256).toUInt8]
+
+/-- The number that base-256 digits spell, the highest first. -/
+def numberOf (bytes : List UInt8) : Nat :=
+  bytes.foldl (fun sum byte => sum * 256 + byte.toNat) 0
+
+/-- The eight bytes of `expires`, the highest first. -/
+def expiryBytes (expires : UInt64) : List UInt8 :=
+  digits 8 expires.toNat
+
+/-- The expiry that bytes spell, the highest first. -/
+def expiryOf (bytes : List UInt8) : UInt64 :=
+  UInt64.ofNat (numberOf bytes)
+
+/-- The part of a cursor that the client holds in the clear, which is the expiry and the
+position. -/
+def payload (expires : UInt64) (position : ByteArray) : ByteArray :=
+  ⟨(expiryBytes expires ++ position.data.toList).toArray⟩
+
+/-- The bytes a cursor's MAC covers, which are the scope, the expiry and the position. -/
+def message (scope : Scope) (expires : UInt64) (position : ByteArray) : ByteArray :=
+  ⟨(scope.bytes ++ (expiryBytes expires ++ position.data.toList)).toArray⟩
+
+/-- The cursor for `position` in `scope`, good until the second `expires`. -/
+def sign (key : Mac.Key .cursor) (scope : Scope) (expires : UInt64) (position : ByteArray) :
+    String :=
+  Base64Url.encode (payload expires position) ++ "." ++
+    Base64Url.encode (key.mac (message scope expires position))
+
+/-- The position that the cursor `text` holds, when one of `keys` gives its MAC for `scope` and
+the time `seconds` is before its expiry. -/
+def verify (keys : List (Mac.Key .cursor)) (scope : Scope) (seconds : Nat) (text : String) :
+    Except Refusal ByteArray :=
+  match text.toList.dropWhile (· != '.') with
+  | '.' :: mac =>
+    match Base64Url.decode? (String.ofList (text.toList.takeWhile (· != '.'))),
+      Base64Url.decode? (String.ofList mac) with
+    | some held, some macBytes =>
+      let bytes := held.data.toList
+      if bytes.length < 8 then .error .malformed
+      else
+        let expires := expiryOf (bytes.take 8)
+        let position : ByteArray := ⟨(bytes.drop 8).toArray⟩
+        if keys.any fun key => sameBytes (key.mac (message scope expires position)) macBytes then
+          if seconds < expires.toNat then .ok position else .error .expired
+        else .error .forged
+    | _, _ => .error .malformed
+  | _ => .error .malformed
+
+/-! ## Lemmas -/
+
+/-- A frame, then anything, reads back as that frame's bytes and what follows. -/
+theorem frame_append_inj {first second restFirst restSecond : List UInt8}
+    (same : frame first ++ restFirst = frame second ++ restSecond) :
+    first = second ∧ restFirst = restSecond := by
+  induction first generalizing second with
+  | nil =>
+    cases second with
+    | nil => simpa [frame] using same
+    | cons b
+      second =>
+      by_cases b0 : b = 0 <;> by_cases b1 : b = 1 <;> simp [frame, b0, b1] at same
+      exact absurd same.1.symm b0
+  | cons a first ih =>
+    cases second with
+    | nil => by_cases a0 : a = 0 <;> by_cases a1 : a = 1 <;> simp [frame, a0, a1] at same
+    | cons b second =>
+      by_cases a0 : a = 0 <;> by_cases a1 : a = 1 <;> by_cases b0 : b = 0 <;>
+        by_cases b1 : b = 1 <;>
+        simp [frame, a0, a1, b0, b1] at same <;>
+        first
+        | (obtain ⟨rfl, rfl⟩ := ih same; simp_all)
+        | (obtain ⟨rfl, rfl⟩ := ih same.2; simp_all)
+        | simp_all
+
+theorem text_append_inj {first second : String} {restFirst restSecond : List UInt8}
+    (same : text first ++ restFirst = text second ++ restSecond) :
+    first = second ∧ restFirst = restSecond := by
+  obtain ⟨bytes, rest⟩ := frame_append_inj same
+  refine ⟨?_, rest⟩
+  have : first.toUTF8 = second.toUTF8 := by
+    cases h : first.toUTF8
+    cases h' : second.toUTF8
+    simp_all
+  exact String.toByteArray_inj.mp this
+
+theorem filterBytes_append_inj {first second : List (String × String)}
+    {restFirst restSecond : List UInt8}
+    (same : filterBytes first ++ restFirst = filterBytes second ++ restSecond) :
+    first = second ∧ restFirst = restSecond := by
+  induction first generalizing second with
+  | nil =>
+    cases second with
+    | nil => simpa [filterBytes] using same
+    | cons pair second => simp [filterBytes] at same
+  | cons pair first ih =>
+    cases second with
+    | nil => simp [filterBytes] at same
+    | cons other
+      second =>
+      simp only [filterBytes, List.cons_append, List.append_assoc, List.cons.injEq,
+        true_and] at same
+      obtain ⟨name, same⟩ := text_append_inj same
+      obtain ⟨value, same⟩ := text_append_inj same
+      obtain ⟨rest, tail⟩ := ih same
+      exact ⟨by rw [Prod.ext name value, rest], tail⟩
+
+theorem tenantBytes_append_inj {first second : Option Tenant} {restFirst restSecond : List UInt8}
+    (same : tenantBytes first ++ restFirst = tenantBytes second ++ restSecond) :
+    first = second ∧ restFirst = restSecond := by
+  cases first <;> cases second <;>
+    simp only [tenantBytes, List.cons_append, List.nil_append, List.cons.injEq] at same
+  · exact ⟨rfl, same.2⟩
+  · simp at same
+  · simp at same
+  · rename_i a b
+    obtain ⟨id, rest⟩ := text_append_inj same.2
+    refine ⟨?_, rest⟩
+    cases a
+    cases b
+    simp_all
+
+theorem numberOf_append (bytes : List UInt8) (byte : UInt8) :
+    numberOf (bytes ++ [byte]) = numberOf bytes * 256 + byte.toNat := by simp [numberOf]
+
+theorem length_digits (count value : Nat) : (digits count value).length = count := by
+  induction count generalizing value with
+  | zero => rfl
+  | succ count ih => simp [digits, ih]
+
+theorem numberOf_digits (count value : Nat) :
+    numberOf (digits count value) = value % 256 ^ count := by
+  induction count generalizing value with
+  | zero => simp [digits, numberOf, Nat.mod_one]
+  | succ count
+    ih =>
+    rw [digits, numberOf_append, ih, Nat.pow_succ, Nat.mul_comm (256 ^ count), Nat.mod_mul]
+    simp only [Nat.toUInt8_eq, UInt8.toNat_ofNat']
+    omega
+
+/-- Induction on a list from its end. -/
+theorem snoc_induction {motive : List UInt8 → Prop} (nil : motive [])
+    (snoc : ∀ bytes byte, motive bytes → motive (bytes ++ [byte])) (bytes : List UInt8) :
+    motive bytes := by
+  have reversed : ∀ rev : List UInt8, motive rev.reverse := by
+    intro rev
+    induction rev with
+    | nil => exact nil
+    | cons byte rev ih => simpa using snoc _ byte ih
+  simpa using reversed bytes.reverse
+
+theorem numberOf_lt (bytes : List UInt8) : numberOf bytes < 256 ^ bytes.length := by
+  induction bytes using snoc_induction with
+  | nil => simp [numberOf]
+  | snoc bytes byte ih =>
+    have := byte.toNat_lt
+    rw [numberOf_append, List.length_append, List.length_singleton, Nat.pow_succ]
+    omega
+
+theorem digits_numberOf (bytes : List UInt8) : digits bytes.length (numberOf bytes) = bytes := by
+  induction bytes using snoc_induction with
+  | nil => rfl
+  | snoc bytes byte ih =>
+    have := byte.toNat_lt
+    rw [List.length_append, List.length_singleton, digits, numberOf_append]
+    have low : (numberOf bytes * 256 + byte.toNat) % 256 = byte.toNat := by omega
+    have high : (numberOf bytes * 256 + byte.toNat) / 256 = numberOf bytes := by omega
+    rw [low, high, ih]
+    simp
+
+theorem expiryOf_expiryBytes (expires : UInt64) : expiryOf (expiryBytes expires) = expires := by
+  have small := expires.toNat_lt
+  rw [expiryOf, expiryBytes, numberOf_digits, Nat.mod_eq_of_lt (by omega)]
+  simp
+
+theorem expiryBytes_expiryOf (bytes : List UInt8) (eight : bytes.length = 8) :
+    expiryBytes (expiryOf bytes) = bytes := by
+  have small := numberOf_lt bytes
+  rw [eight] at small
+  rw [expiryBytes, expiryOf, UInt64.toNat_ofNat', Nat.mod_eq_of_lt (by omega)]
+  simpa [eight] using digits_numberOf bytes
+
+theorem Scope.bytes_append_inj {first second : Scope} {restFirst restSecond : List UInt8}
+    (same : first.bytes ++ restFirst = second.bytes ++ restSecond) :
+    first = second ∧ restFirst = restSecond := by
+  simp only [Scope.bytes, List.append_assoc] at same
+  obtain ⟨tenant, same⟩ := tenantBytes_append_inj same
+  obtain ⟨collection, same⟩ := text_append_inj same
+  obtain ⟨filters, rest⟩ := filterBytes_append_inj same
+  cases first
+  cases second
+  simp_all
+
+/-- The payload's bytes split into the expiry and the position. -/
+theorem payload_split (expires : UInt64) (position : ByteArray) :
+    (payload expires position).data.toList.length ≥ 8 ∧
+      expiryOf ((payload expires position).data.toList.take 8) = expires ∧
+      (⟨((payload expires position).data.toList.drop 8).toArray⟩ : ByteArray) = position := by
+  have eight : (expiryBytes expires).length = 8 := length_digits 8 _
+  simp only [payload, List.toList_toArray, List.length_append, eight]
+  refine ⟨by omega, ?_, ?_⟩
+  · rw [List.take_left' eight, expiryOf_expiryBytes]
+  · rw [List.drop_left' eight]
+
+/-! ## Statements -/
+
+/-- Two different scopes, expiries or positions never give the MAC the same input. -/
+theorem message_injective (first second : Scope) (early late : UInt64) (a b : ByteArray)
+    (same : message first early a = message second late b) :
+    first = second ∧ early = late ∧ a = b := by
+  simp only [message, ByteArray.mk.injEq] at same
+  have same := congrArg Array.toList same
+  obtain ⟨scope, same⟩ := Scope.bytes_append_inj same
+  have eight : (expiryBytes early).length = (expiryBytes late).length := by
+    rw [expiryBytes, expiryBytes, length_digits, length_digits]
+  obtain ⟨expiry, position⟩ := List.append_inj same eight
+  refine ⟨scope, ?_, ?_⟩
+  · rw [← expiryOf_expiryBytes early, expiry, expiryOf_expiryBytes]
+  · cases a
+    cases b
+    simp_all
+
+/-- `verify` reads back what `sign` writes, for the same scope, with a key on the list and before
+the cursor expires. -/
+theorem verify_sign (keys : List (Mac.Key .cursor)) (key : Mac.Key .cursor) (scope : Scope)
+    (expires : UInt64) (position : ByteArray) (seconds : Nat) (listed : key ∈ keys)
+    (live : seconds < expires.toNat) :
+    verify keys scope seconds (sign key scope expires position) = .ok position := by
+  have same : ∀ bytes, ∃ k, k ∈ keys ∧ sameBytes (k.mac bytes) (key.mac bytes) = true := fun _ =>
+    ⟨key, listed, by simp [sameBytes]⟩
+  have dot : ".".toList = ['.'] := rfl
+  obtain ⟨long, expiry, rest⟩ := payload_split expires position
+  have big : 8 ≤ (payload expires position).size := by
+    have := long
+    rwa [Array.length_toList] at this
+  have split :=
+    Base64Url.split_dot _ (Base64Url.encode (key.mac (message scope expires position))).toList
+      (Base64Url.encodeList_plain (payload expires position).data.toList)
+  simp only [verify, sign, String.toList_append, dot, List.append_assoc, List.singleton_append]
+  rw [show
+      (Base64Url.encode (payload expires position)).toList =
+        Base64Url.encodeList (payload expires position).data.toList
+      from by simp [Base64Url.encode],
+    split.1, split.2]
+  simp only [String.ofList_toList]
+  rw [show
+      String.ofList (Base64Url.encodeList (payload expires position).data.toList) =
+        Base64Url.encode (payload expires position)
+      from rfl]
+  simp [Base64Url.decode?_encode, big, expiry, rest, same, live]
+
+/-- An accepted cursor is one that `sign` writes for this scope and position under a listed key,
+with an expiry after the time. -/
+theorem mac_of_verify {keys : List (Mac.Key .cursor)} {scope : Scope} {seconds : Nat}
+    {text : String} {position : ByteArray}
+    (accepted : verify keys scope seconds text = .ok position) :
+    ∃ key ∈ keys,
+      ∃ expires : UInt64, seconds < expires.toNat ∧ text = sign key scope expires position := by
+  unfold verify at accepted
+  split at accepted
+  · rename_i mac dropped
+    split at accepted
+    · rename_i held macBytes heldDecoded macDecoded
+      simp only at accepted
+      split at accepted
+      · cases accepted
+      · rename_i long
+        split at accepted
+        · rename_i signed
+          split at accepted
+          · rename_i live
+            cases accepted
+            obtain ⟨key, listed, same⟩ := List.any_eq_true.mp signed
+            simp only [sameBytes, decide_eq_true_eq] at same
+            refine ⟨key, listed, expiryOf (held.data.toList.take 8), live, ?_⟩
+            have eight : (held.data.toList.take 8).length = 8 := by
+              rw [List.length_take]
+              omega
+            have whole :
+              payload (expiryOf (held.data.toList.take 8)) ⟨(held.data.toList.drop 8).toArray⟩ =
+                held := by
+              cases held
+              simp [payload, expiryBytes_expiryOf _ eight]
+            have joined :=
+              (List.takeWhile_append_dropWhile (p := (· != '.')) (l := text.toList)).symm
+            rw [dropped] at joined
+            rw [sign, whole, same, Base64Url.encode_of_decode? heldDecoded,
+              Base64Url.encode_of_decode? macDecoded]
+            apply String.toList_inj.mp
+            simpa using joined
+          · cases accepted
+        · cases accepted
+    · cases accepted
+  · cases accepted
+
+end Espal.Cursor
