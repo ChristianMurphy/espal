@@ -594,7 +594,7 @@ Milestones are outcomes without dates. They run in the order below, which keeps 
 
 We finished this milestone. The repository exists, and CI runs the build, tests, lint, a second kernel check, an axiom audit, formatting checks, and a workflow audit. `Espal.Route` provides typed routes with a round-trip proof.
 
-CI also runs `lake check`, which builds the project in a bubblewrap sandbox, replays every declaration through the kernel, and rejects axioms beyond the standard ones. A weekly job runs `lake check --paranoid`, which adds nanoda and the other checkers that Lean bundles.
+CI also runs `lake check`, which builds the project in a bubblewrap sandbox, replays every declaration through the kernel, and rejects axioms beyond the standard ones. A weekly job runs `lake check --paranoid`, which adds nanoda and the other checkers that Lean bundles. The weekly job also runs `lake exe mutate`, which applies each change in `tests/Mutate.lean`, such as a token's issuer left unchecked, and fails if the build and the tests still pass. A proof that stops noticing its mutation has lost part of what it claims.
 
 ### Spikes and a baseline
 

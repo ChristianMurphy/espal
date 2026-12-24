@@ -22,6 +22,7 @@ Reason about Espal's design from its goals in `README.md` and `ROADMAP.md`. Anot
 - Test a model against the system it stands for, such as a browser, a parser or a database, before proving claims about it.
 - Check each docstring claim against the definition, such as which limits a function checks.
 - Show that each fuzzed property can fail. Break its guard on purpose and confirm that the test finds a counterexample.
+- Record each deliberate break as a mutation in `tests/Mutate.lean`, with what must notice it. Run `lake exe mutate <part of its name>` in `tests/` to confirm, on a checkout with no other edits under `packages/`.
 - When a proof needs a general lemma that a library lacks, write it in the form that library would take, and offer it upstream.
 - Leave a `simp` that closes its goal unsqueezed, so it adapts when the simp set changes. Squeeze a `simp` that leaves a goal open into `simp only [...]`, or restructure the step with `simpa` or `suffices`.
 - Use `decide +kernel` for finite checks. Keep `native_decide`, `decide +native` and `bv_decide` out of any proof Espal cites, since they trust the compiler and add an axiom.
