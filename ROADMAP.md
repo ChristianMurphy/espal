@@ -401,6 +401,25 @@ The guarantee breaks in these cases:
 - A permission depends on data, such as a teacher seeing only their own classes. That needs query scoping in the manner of [tenant isolation](#tenant-isolation), not only a check at the door.
 - Sign-in can fail in its own ways. Tests cover password hashing, session key rotation, token checks for OpenID Connect, and limits on sign-in attempts, which live outside the process.
 
+`espal-auth` reads a JSON Web Token signed with HS256. `Jwt.verify` takes a list of keys, the time in seconds and the token, and gives the subject, the tenant and the expiry. No endpoint uses it yet.
+
+- `verify` accepts one header, `{"alg":"HS256","typ":"JWT"}`, and compares it as text. It never reads an algorithm from a token, so a token that names `none` or another algorithm is refused.
+- `Jwt.mac_of_verify` shows that an accepted token carries the MAC of its own header and payload under a listed key. `verify` checks the MAC before it parses the payload, so the JSON parser reads only signed bytes.
+- `Jwt.expires_of_verify` shows that no token is accepted at or after its `exp`. `Jwt.verify_sign` shows that `verify` reads back what `Jwt.sign` writes.
+- Base64url text has one spelling for each run of bytes, which `Base64Url.decode?_encode` and `Base64Url.encode_of_decode?` show. Nobody can respell a token's MAC or payload.
+- A `Mac.Key` holds at least 32 bytes, as RFC 7518 requires. A list of keys lets an app replace one.
+
+`lake exe auth-test` checks the MAC against the test cases of RFC 4231, and `verify` against tokens that PyJWT made. `Jwt.sign` writes the same text PyJWT does for the same claims.
+
+What the token check leaves out:
+
+- OpenSSL computes the MAC, so Lean sees a function with no definition. No theorem says a MAC is hard to forge.
+- The comparison of two MACs is OpenSSL's `CRYPTO_memcmp`, and Lean doesn't check it against its definition. `auth-test` compares the two on arrays that differ in one byte.
+- `aud` and `iss` aren't checked, and the clock gets no leeway. A header with `kid`, or without `typ`, is refused.
+- `verify` works over lists of characters. A version over bytes, with a benchmark, is still to come.
+- A program that imports `EspalAuth` links with `-Wl,--allow-shlib-undefined`. OpenSSL uses newer glibc symbols than the glibc Lean links with.
+- The C file doesn't run under the sanitizers yet.
+
 ### Background jobs run at least once
 
 A job enters the queue in the same transaction as the write that caused it. Workers claim jobs with row locks that skip rows already locked, so two workers never take the same job. A worker that dies mid-job leaves it to run again. Jobs therefore run at least once and must tolerate a repeat; the [idempotency keys](#retries-dont-duplicate-writes) apply. Statement budgets cover jobs as they cover requests.

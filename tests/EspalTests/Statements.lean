@@ -1,5 +1,6 @@
 module
 
+import EspalAuth
 import EspalCore
 import EspalJson
 import EspalRoute
@@ -887,3 +888,69 @@ info: Espal.withIfAbsent_error (head : Espal.Head) (next : Espal.IfAbsent → Es
 /-- info: 'Espal.withIfAbsent_error' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.withIfAbsent_error
+
+/--
+info: Espal.Base64Url.decode?_encode (bytes : ByteArray) : Espal.Base64Url.decode? (Espal.Base64Url.encode bytes) = some bytes
+-/
+#guard_msgs in
+#check Espal.Base64Url.decode?_encode
+
+/--
+info: 'Espal.Base64Url.decode?_encode' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Base64Url.decode?_encode
+
+/--
+info: Espal.Base64Url.encode_of_decode? {text : String} {bytes : ByteArray}
+  (decoded : Espal.Base64Url.decode? text = some bytes) : Espal.Base64Url.encode bytes = text
+-/
+#guard_msgs in
+#check Espal.Base64Url.encode_of_decode?
+
+/--
+info: 'Espal.Base64Url.encode_of_decode?' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Base64Url.encode_of_decode?
+
+/--
+info: Espal.Jwt.verify_sign (keys : List Espal.Mac.Key) (key : Espal.Mac.Key) (claims : Espal.Jwt.Claims) (seconds : Nat)
+  (listed : key ∈ keys) (live : seconds < claims.expires.toNat) :
+  Espal.Jwt.verify keys seconds (Espal.Jwt.sign key claims) = Except.ok claims
+-/
+#guard_msgs in
+#check Espal.Jwt.verify_sign
+
+/-- info: 'Espal.Jwt.verify_sign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Jwt.verify_sign
+
+/--
+info: Espal.Jwt.expires_of_verify {keys : List Espal.Mac.Key} {seconds : Nat} {token : String} {claims : Espal.Jwt.Claims}
+  (accepted : Espal.Jwt.verify keys seconds token = Except.ok claims) : seconds < claims.expires.toNat
+-/
+#guard_msgs in
+#check Espal.Jwt.expires_of_verify
+
+/--
+info: 'Espal.Jwt.expires_of_verify' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Jwt.expires_of_verify
+
+/--
+info: Espal.Jwt.mac_of_verify {keys : List Espal.Mac.Key} {seconds : Nat} {token : String} {claims : Espal.Jwt.Claims}
+  (accepted : Espal.Jwt.verify keys seconds token = Except.ok claims) :
+  ∃ key,
+    key ∈ keys ∧
+      ∃ payload,
+        token = Espal.Jwt.signPayload key payload ∧
+          Option.map (fun x => x.claims) (Espal.Jwt.Payload.read? payload) = some claims
+-/
+#guard_msgs in
+#check Espal.Jwt.mac_of_verify
+
+/-- info: 'Espal.Jwt.mac_of_verify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Jwt.mac_of_verify

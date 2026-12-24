@@ -5,6 +5,10 @@ Authors: Christian Murphy
 -/
 module
 
+public import EspalAuth.Base64Url
+public import EspalAuth.Jwt
+public import EspalAuth.Mac
+
 /-!
 # espal-auth
 

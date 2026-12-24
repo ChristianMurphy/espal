@@ -1,0 +1,64 @@
+/-
+Copyright (c) 2026 Christian Murphy. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Christian Murphy
+-/
+module
+
+public import EspalCore.Secret
+
+/-!
+# Message authentication codes
+
+`hmacSha256` is HMAC with SHA-256, from RFC 2104. OpenSSL computes it, so Lean sees a function
+with no definition, and a theorem that names it holds for every function of its type. No theorem
+says that a MAC is hard to forge. That is an assumption about HMAC.
+
+`sameBytes` compares two MACs. Its definition is `a = b`, and the compiled program calls OpenSSL's
+`CRYPTO_memcmp`, whose time doesn't depend on where the bytes differ. Lean doesn't check the C
+function against the definition.
+
+A `Mac.Key` holds at least 32 bytes, the length RFC 7518 section 3.2 requires for HS256. A short
+key is one an attacker can find by trying candidates against one token.
+
+A program that imports this module links with `-Wl,--allow-shlib-undefined`. See the package's
+lakefile for the reason.
+-/
+
+@[expose] public section
+
+namespace Espal
+
+/-- The HMAC-SHA256 of `message` under `key`, as 32 bytes. -/
+@[extern "espal_hmac_sha256"]
+opaque hmacSha256 (key message : @& ByteArray) : ByteArray
+
+/-- Whether `a` and `b` hold the same bytes, in a time that depends on their lengths alone. -/
+@[extern "espal_bytes_same"]
+def sameBytes (a b : @& ByteArray) : Bool :=
+  decide (a = b)
+
+/-- The fewest bytes a key may hold. -/
+def Mac.minKeySize : Nat :=
+  32
+
+/-- A key for `hmacSha256`. -/
+structure Mac.Key where
+  /-- The key's bytes. -/
+  secret : Secret ByteArray
+  /-- The key is long enough that trying candidates won't find it. -/
+  long : Mac.minKeySize ≤ secret.reveal.size
+
+/-- A key prints as `<key>`. -/
+instance : Repr Mac.Key :=
+  ⟨fun _ _ => "<key>"⟩
+
+/-- The key that `secret` holds, or `none` when it has fewer than 32 bytes. -/
+def Mac.Key.ofSecret? (secret : Secret ByteArray) : Option Mac.Key :=
+  if long : Mac.minKeySize ≤ secret.reveal.size then some ⟨secret, long⟩ else none
+
+/-- The MAC of `message` under `key`. -/
+def Mac.Key.mac (key : Mac.Key) (message : ByteArray) : ByteArray :=
+  hmacSha256 key.secret.reveal message
+
+end Espal
