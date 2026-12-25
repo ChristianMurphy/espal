@@ -6,7 +6,8 @@ import Espal
 Tests for `espal-auth` that run OpenSSL, which `lake test` can't, since it checks at compile time
 and the MAC is compiled C. `lake exe auth-test` checks `hmacSha384` against the test cases of
 RFC 4231, `sameBytes` against Lean's own comparison, and `Jwt.verify` against tokens that PyJWT
-2.15.0 and Python's `hmac` module made.
+2.15.0 and Python's `hmac` module made. It checks `kbkdfSha384` against keys from Python's
+`cryptography` package, and `Cursor.verify` against cursors replayed for another scope.
 -/
 
 open Espal
@@ -382,6 +383,147 @@ def kinds : IO Unit := do
   check "a token under the raw key should be refused by the derived keys"
       (refuses (Jwt.verify rules 1800000000 plain) .forged)
 
+/-- Whether `result` is the position `bytes`. -/
+def gives (result : Except Cursor.Refusal ByteArray) (bytes : ByteArray) : Bool :=
+  match result with
+  | .ok position => position.data == bytes.data
+  | .error _ => false
+
+/-- Whether `result` is the refusal `refusal`. -/
+def turnsAway (result : Except Cursor.Refusal ByteArray) (refusal : Cursor.Refusal) : Bool :=
+  match result with
+  | .ok _ => false
+  | .error found => found == refusal
+
+/-- `text` with its part before the `.` replaced by `bytes` in base64url. -/
+def withPayload (text : String) (bytes : ByteArray) : String :=
+  Base64Url.encode bytes ++ String.ofList (text.toList.dropWhile (· != '.'))
+
+def cursors : IO Unit := do
+  let rootText := "0123456789abcdef0123456789abcdef0123456789abcdef"
+  let some root := Mac.Root.ofSecret? (.wrap rootText.toUTF8)
+    | throw (IO.userError "a root of 48 bytes was refused")
+  let some other := Mac.Root.ofSecret? (.wrap (filled 131 0xaa))
+    | throw (IO.userError "a root of 131 bytes was refused")
+  let some key := root.key? .cursor | throw (IO.userError "the root gave no cursor key")
+  let some acme := Tenant.ofString? "acme" | throw (IO.userError "acme should be a tenant")
+  let some globex := Tenant.ofString? "globex" | throw (IO.userError "globex should be a tenant")
+  let keys := Mac.keys [root] .cursor
+  let scope : Cursor.Scope := ⟨some acme, "/assessments", [("class", "7"), ("sort", "-due")]⟩
+  -- The position holds a `0` and a `1`, the two bytes a frame writes in two.
+  let position := "2026-01-05".toUTF8 ++ ⟨#[0, 1]⟩ ++ "id42".toUTF8
+  let expires : UInt64 := 4102444800
+  let now := 1800000000
+  -- Python's `hmac` and `struct` modules wrote these two from the same key, scope and position.
+  let fromPython :=
+    "AAAAAPSGVwAyMDI2LTAxLTA1AAFpZDQy.2d2G2GBTXdF5Lv38Z_6feej6TKT6HnwsM1sMbvNoos-Cc1QFHCl8E5ZHcOAyxfsa"
+  let bare := "AAAAAPSGVwA.CcFlh26STcQCh7_kjtqtU8k5LOQO_YdjVBe8VUQsYAVNV5OxTyj9fxhmKbuFn-XA"
+  let cursor := Cursor.sign key scope expires position
+  check s!"sign should write Python's cursor, and wrote {cursor}" (cursor == fromPython)
+  check "verify should read the position back"
+      (gives (Cursor.verify keys scope now cursor) position)
+  let open_ : Cursor.Scope := ⟨none, "/fortunes", []⟩
+  check "sign should write Python's cursor for no tenant, no filters and an empty position"
+      (Cursor.sign key open_ expires .empty == bare)
+  check "verify should read an empty position" (gives (Cursor.verify keys open_ now bare) .empty)
+  -- A cursor replayed against any other scope has the wrong MAC.
+  let elsewhere : List (String × Cursor.Scope) :=
+    [("another tenant", { scope with tenant := some globex }),
+      ("no tenant", { scope with tenant := none }),
+      ("another collection", { scope with collection := "/results" }),
+      ("a collection that the cursor's is the start of",
+        { scope with collection := "/assessments/7" }),
+      ("another filter value", { scope with filters := [("class", "8"), ("sort", "-due")] }),
+      ("another sort order", { scope with filters := [("class", "7"), ("sort", "due")] }),
+      ("no filters", { scope with filters := [] }),
+      ("one filter fewer", { scope with filters := [("class", "7")] }),
+      ("one filter more",
+        { scope with filters := [("class", "7"), ("sort", "-due"), ("term", "2")] }),
+      ("the filters in another order",
+        { scope with filters := [("sort", "-due"), ("class", "7")] }),
+      ("a byte moved from a filter's name to its value",
+        { scope with filters := [("clas", "s7"), ("sort", "-due")] }),
+      ("a byte moved from one filter to the next",
+        { scope with filters := [("class", "7s"), ("ort", "-due")] }),
+      ("a byte moved from the collection to a filter",
+        { scope with
+          collection := "/assessment", filters := [("sclass", "7"), ("sort", "-due")] }),
+      ("the tenant's name moved into the collection",
+        { scope with
+          tenant := none, collection := "acme/assessments" })]
+  for (name, moved) in elsewhere do
+    check s!"a cursor should be refused as forged for {name}"
+        (turnsAway (Cursor.verify keys moved now cursor) .forged)
+  -- A changed expiry or position no longer matches the MAC.
+  let later := Cursor.payload (expires + 1) position
+  check "a cursor with a later expiry should be forged"
+      (turnsAway (Cursor.verify keys scope now (withPayload cursor later)) .forged)
+  check "a cursor with another position should be forged"
+      (turnsAway
+        (Cursor.verify keys scope now (withPayload cursor (Cursor.payload expires "id43".toUTF8)))
+        .forged)
+  check "a cursor with a longer position should be forged"
+      (turnsAway
+        (Cursor.verify keys scope now
+          (withPayload cursor (Cursor.payload expires (position.push 0))))
+        .forged)
+  check "a cursor whose expiry's last byte moved into the position should be forged"
+      (turnsAway
+        (Cursor.verify keys scope now
+          (withPayload cursor ((⟨#[0]⟩ : ByteArray) ++ Cursor.payload expires position)))
+        .forged)
+  check "one scope's MAC on another scope's cursor should be forged"
+      (turnsAway
+        (Cursor.verify keys scope now
+          (String.ofList (cursor.toList.takeWhile (· != '.')) ++
+            String.ofList (bare.toList.dropWhile (· != '.'))))
+        .forged)
+  -- The expiry.
+  check "a cursor should be accepted one second before its expiry"
+      (gives (Cursor.verify keys scope 4102444799 cursor) position)
+  check "a cursor should be refused at its expiry"
+      (turnsAway (Cursor.verify keys scope 4102444800 cursor) .expired)
+  check "a cursor should be refused after its expiry"
+      (turnsAway (Cursor.verify keys scope 4102444801 cursor) .expired)
+  check "a cursor that expires at zero should be refused at zero"
+      (turnsAway (Cursor.verify keys scope 0 (Cursor.sign key scope 0 position)) .expired)
+  let last : UInt64 := 18446744073709551615
+  check "the last expiry should read back"
+      (gives (Cursor.verify keys scope now (Cursor.sign key scope last position)) position)
+  -- Keys.
+  check "another root's key should refuse the cursor"
+      (turnsAway (Cursor.verify (Mac.keys [other] .cursor) scope now cursor) .forged)
+  check "no keys should refuse the cursor" (turnsAway (Cursor.verify [] scope now cursor) .forged)
+  check "an old root after a new one should still accept the cursor"
+      (gives (Cursor.verify (Mac.keys [other, root] .cursor) scope now cursor) position)
+  -- An access token is no cursor, and a cursor is no access token.
+  check "an access token should be refused as a cursor"
+      (turnsAway (Cursor.verify keys scope now plain) .malformed)
+  let rules : Jwt.Rules := ⟨Mac.keys [root] .accessToken, issuer, "api"⟩
+  check "a cursor should be refused as an access token"
+      (refuses (Jwt.verify rules now cursor) .malformed)
+  -- Text that isn't a cursor.
+  let payloadText := String.ofList (cursor.toList.takeWhile (· != '.'))
+  let macText := String.ofList ((cursor.toList.dropWhile (· != '.')).drop 1)
+  let broken : List (String × String) :=
+    [("the empty text", ""), ("no dot", payloadText ++ macText), ("a dot alone", "."),
+      ("no MAC part", payloadText), ("a third part", cursor ++ "." ++ macText),
+      ("padding", payloadText ++ "=." ++ macText), ("a space", payloadText ++ " ." ++ macText),
+      ("a character outside base64url", payloadText ++ "+." ++ macText),
+      ("a payload of seven bytes", Base64Url.encode (filled 7 0) ++ "." ++ macText),
+      ("an empty payload", "." ++ macText)]
+  for (name, text) in broken do
+    check s!"{name} should be refused as malformed"
+        (turnsAway (Cursor.verify keys scope now text) .malformed)
+  check "an empty MAC should be forged"
+      (turnsAway (Cursor.verify keys scope now (payloadText ++ ".")) .forged)
+  check "a MAC cut short should be forged"
+      (turnsAway
+        (Cursor.verify keys scope now (String.ofList (cursor.toList.take (cursor.length - 4))))
+        .forged)
+  check "the parts swapped should not be accepted"
+      (!gives (Cursor.verify keys scope now (macText ++ "." ++ payloadText)) position)
+
 public def main : IO UInt32 := do
   for (key, message, mac) in vectors do
     let found := hmacSha384 key message
@@ -390,5 +532,6 @@ public def main : IO UInt32 := do
   sameBytesAgrees
   tokens
   kinds
+  cursors
   IO.println "auth-test: every check passed"
   return 0

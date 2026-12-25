@@ -915,6 +915,44 @@ info: 'Espal.Base64Url.encode_of_decode?' depends on axioms: [propext, Classical
 #print axioms Espal.Base64Url.encode_of_decode?
 
 /--
+info: Espal.Cursor.verify_sign (keys : List (Espal.Mac.Key Espal.Mac.Kind.cursor)) (key : Espal.Mac.Key Espal.Mac.Kind.cursor)
+  (scope : Espal.Cursor.Scope) (expires : UInt64) (position : ByteArray) (seconds : Nat) (listed : key ∈ keys)
+  (live : seconds < expires.toNat) :
+  Espal.Cursor.verify keys scope seconds (Espal.Cursor.sign key scope expires position) = Except.ok position
+-/
+#guard_msgs in
+#check Espal.Cursor.verify_sign
+
+/-- info: 'Espal.Cursor.verify_sign' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Cursor.verify_sign
+
+/--
+info: Espal.Cursor.mac_of_verify {keys : List (Espal.Mac.Key Espal.Mac.Kind.cursor)} {scope : Espal.Cursor.Scope}
+  {seconds : Nat} {text : String} {position : ByteArray}
+  (accepted : Espal.Cursor.verify keys scope seconds text = Except.ok position) :
+  ∃ key, key ∈ keys ∧ ∃ expires, seconds < expires.toNat ∧ text = Espal.Cursor.sign key scope expires position
+-/
+#guard_msgs in
+#check Espal.Cursor.mac_of_verify
+
+/-- info: 'Espal.Cursor.mac_of_verify' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Cursor.mac_of_verify
+
+/--
+info: Espal.Cursor.message_injective (first second : Espal.Cursor.Scope) (early late : UInt64) (a b : ByteArray)
+  (same : Espal.Cursor.message first early a = Espal.Cursor.message second late b) :
+  first = second ∧ early = late ∧ a = b
+-/
+#guard_msgs in
+#check Espal.Cursor.message_injective
+
+/-- info: 'Espal.Cursor.message_injective' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Cursor.message_injective
+
+/--
 info: Espal.Mac.Kind.label_injective (first second : Espal.Mac.Kind) (same : first.label = second.label) : first = second
 -/
 #guard_msgs in

@@ -202,4 +202,48 @@ theorem encode_of_decode? {text : String} {bytes : ByteArray}
   obtain ⟨list, found, rfl⟩ := decoded
   simp [encode, encodeList_of_decodeList found]
 
+/-- Text without a `.`, then a `.`, splits at that `.`. -/
+theorem split_dot (payload mac : List Char) (plain : ∀ c ∈ payload, c ≠ '.') :
+    (payload ++ '.' :: mac).takeWhile (· != '.') = payload ∧
+      (payload ++ '.' :: mac).dropWhile (· != '.') = '.' :: mac := by
+  induction payload with
+  | nil => simp
+  | cons c payload
+    ih =>
+    have hc : (c != '.') = true := by simpa using plain c (by simp)
+    have ih := ih fun d hd => plain d (by simp [hd])
+    simp [hc, ih.1, ih.2]
+
+/-- Every digit is in the alphabet. -/
+theorem digit_mem (value : Nat) : digit value ∈ alphabet := by
+  unfold digit
+  rw [List.getD_eq_getElem?_getD]
+  cases h : alphabet[value]? with
+  | none => decide
+  | some c => exact List.mem_of_getElem? h
+
+/-- Base64url text holds no `.`, so a `.` can join two parts. -/
+theorem encodeList_plain (bytes : List UInt8) : ∀ c ∈ encodeList bytes, c ≠ '.' := by
+  have dot : '.' ∉ alphabet := by decide
+  have each : ∀ value, digit value ≠ '.' := fun value same => dot (same ▸ digit_mem value)
+  induction bytes using encodeList.induct with
+  | case1 a b c rest ih =>
+    intro d hd
+    simp only [encodeList, List.mem_cons] at hd
+    rcases hd with rfl | rfl | rfl | rfl | hd
+    · exact each _
+    · exact each _
+    · exact each _
+    · exact each _
+    · exact ih d hd
+  | case2 a b =>
+    intro d hd
+    simp only [encodeList, List.mem_cons, List.not_mem_nil, or_false] at hd
+    rcases hd with rfl | rfl | rfl <;> exact each _
+  | case3 a =>
+    intro d hd
+    simp only [encodeList, List.mem_cons, List.not_mem_nil, or_false] at hd
+    rcases hd with rfl | rfl <;> exact each _
+  | case4 => simp [encodeList]
+
 end Espal.Base64Url
