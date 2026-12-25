@@ -30,3 +30,7 @@ moreLinkArgs = ["-Wl,--allow-shlib-undefined"]
 name = "auth-test"
 root = "AuthTest"
 moreLinkArgs = ["-Wl,--allow-shlib-undefined"]
+
+[[lean_exe]]
+name = "mutate"
+root = "Mutate"

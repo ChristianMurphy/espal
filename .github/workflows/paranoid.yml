@@ -97,3 +97,37 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           "$LEAN_BIN/con-ron" "$RUNNER_TEMP/espal.ndjson"
+
+  mutate:
+    name: Break Espal on purpose and check that something notices
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install libpq and OpenSSL
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q libpq-dev libssl-dev
+
+      - uses: leanprover/lean-action@24581d74d674803a25a81b10b059c5c0cdd344c6 # v1.6.2
+        with:
+          auto-config: "false"
+          build: "true"
+
+      # A mutation counts only if the unchanged sources pass, so the tests are built and run first.
+      - name: Build the tests and run auth-test unchanged
+        working-directory: tests
+        run: |
+          lake build EspalTests auth-test mutate
+          lake exe auth-test
+
+      # Applies each mutation in `tests/Mutate.lean`, such as a token's issuer left unchecked, and
+      # fails if the build and the tests still pass with it.
+      - name: Run every mutation
+        working-directory: tests
+        run: lake exe mutate
