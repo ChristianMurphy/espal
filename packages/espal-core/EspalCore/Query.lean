@@ -200,6 +200,56 @@ instance {lo hi : Nat} : LawfulQuery (Clamp lo hi) :=
       simp only [Clamp.mk.injEq]
       omega⟩
 
+/-! ## Page sizes -/
+
+/-- How many items a list answers with, from 1 to 100. -/
+structure PageSize where
+  /-- The number of items. -/
+  val : Nat
+  /-- It is at least 1. -/
+  ge : 1 ≤ val
+  /-- It is at most 100. -/
+  le : val ≤ 100
+  deriving Repr, DecidableEq
+
+/-- The size of a page when the request names none, which is 25. -/
+protected def PageSize.default : PageSize :=
+  ⟨25, by decide, by decide⟩
+
+/-- `n` moved to the nearest of 1 and 100, when it lies outside them. -/
+def PageSize.ofNat (n : Nat) : PageSize :=
+  ⟨min (max n 1) 100, by omega, by omega⟩
+
+/-- A missing or malformed value reads as 25, and a number is kept between 1 and 100. -/
+instance : FromQuery PageSize where
+  fromQuery text := .ok (((text.bind natOfDigits?).map PageSize.ofNat).getD .default)
+
+/-- A page size never refuses a request. -/
+theorem PageSize.fromQuery_ok (text : Option String) :
+    ∃ size : PageSize, fromQuery text = .ok size :=
+  ⟨_, rfl⟩
+
+/-- A request that names no page size gets 25 items. -/
+theorem PageSize.fromQuery_none : fromQuery (α := PageSize) none = .ok PageSize.default :=
+  rfl
+
+instance : ToQuery PageSize :=
+  ⟨fun size => some (toString size.val)⟩
+
+instance : PresentQuery PageSize :=
+  ⟨fun _ => rfl⟩
+
+instance : LawfulQuery PageSize :=
+  ⟨fun size => by
+    show Except.ok ((((some (toString size.val)).bind natOfDigits?).map PageSize.ofNat).getD _) = _
+    simp only [Option.bind_some, natOfDigits?_toString, Option.map_some, Option.getD_some,
+      PageSize.ofNat]
+    cases size with
+    | mk val ge le =>
+      congr 1
+      simp only [PageSize.mk.injEq]
+      omega⟩
+
 /-! ## Links -/
 
 /-- A link before it is written as a URL. It holds the decoded path segments and query parameters. -/

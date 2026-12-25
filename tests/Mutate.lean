@@ -46,6 +46,15 @@ def macC : String :=
 def cursor : String :=
   "packages/espal-auth/EspalAuth/Cursor.lean"
 
+def link : String :=
+  "packages/espal-route/EspalRoute/Link.lean"
+
+def page : String :=
+  "packages/espal-route/EspalRoute/Page.lean"
+
+def query : String :=
+  "packages/espal-core/EspalCore/Query.lean"
+
 def guarded : String :=
   "packages/espal-core/EspalCore/Guarded.lean"
 
@@ -133,7 +142,18 @@ def mutations : List Mutation :=
     ⟨"cursor: the MAC is not checked", cursor,
       "        if keys.any fun key => sameBytes (key.mac (message scope expires position)) macBytes then",
       "        if (keys.any fun key => sameBytes (key.mac (message scope expires position)) macBytes) || true then",
-      .proof⟩]
+      .proof⟩,
+    -- Pages.
+    ⟨"page: a link's query keeps `>`", link, "    b == 0x7e", "    b == 0x7e || b == 0x3e", .proof⟩,
+    ⟨"page: a size above 100 is kept", query, "⟨min (max n 1) 100, by omega, by omega⟩",
+      "⟨max n 1, by omega, by omega⟩", .proof⟩,
+    ⟨"page: the header leaves out `<`", page, "  \"<\" ++ toString next ++ \">; rel=\\\"next\\\"\"",
+      "  toString next ++ \">; rel=\\\"next\\\"\"", .proof⟩,
+    ⟨"page: the default size is 100", query, "⟨25, by decide, by decide⟩",
+      "⟨100, by decide, by decide⟩", .tests "EspalTests.ApiPage"⟩,
+    ⟨"page: a malformed size reads as 1", query,
+      "(((text.bind natOfDigits?).map PageSize.ofNat).getD .default)",
+      "(PageSize.ofNat ((text.bind natOfDigits?).getD 0))", .proof⟩]
 
 /-- How often `part` occurs in `whole`. -/
 def occurrences (whole part : String) : Nat :=
