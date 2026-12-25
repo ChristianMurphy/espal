@@ -3,6 +3,7 @@ module
 import EspalAuth
 import EspalCore
 import EspalJson
+import EspalQuery
 import EspalRoute
 
 /-!
@@ -1190,3 +1191,29 @@ info: Espal.Pager.ofKeys_lawful (keys : List (Espal.Mac.Key Espal.Mac.Kind.curso
 /-- info: 'Espal.Pager.ofKeys_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.Pager.ofKeys_lawful
+
+/--
+info: @Espal.Prepared.statement_sql : ∀ {params : List (String × LeanLinq.SqlType)} {s : LeanLinq.Schema}
+  (p : Espal.Prepared params s) (env env' : LeanLinq.ParamEnv params), (p.statement env).sql = (p.statement env').sql
+-/
+#guard_msgs in
+#check @Espal.Prepared.statement_sql
+
+/--
+info: 'Espal.Prepared.statement_sql' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Prepared.statement_sql
+
+/--
+info: @Espal.Query.prepare?_prepared : ∀ {c : LeanLinq.Ctx} {s : LeanLinq.Schema} (q : LeanLinq.Query c s)
+  (ok : (Espal.Query.prepare? q).toOption.isSome = true), Espal.Query.prepare? q = Except.ok (Espal.Query.prepared q ok)
+-/
+#guard_msgs in
+#check @Espal.Query.prepare?_prepared
+
+/--
+info: 'Espal.Query.prepare?_prepared' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Query.prepare?_prepared
