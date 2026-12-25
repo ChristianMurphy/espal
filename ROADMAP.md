@@ -178,7 +178,9 @@ CI generates the client and compiles it with `tsc --strict`. A test sends random
 
 ### No SQL injection
 
-`sqlText_eraseParams` shows that the SQL text depends on no parameter value. Values travel only as bind parameters.
+`Prepared.statement_sql` shows that a prepared query sends the same SQL text for any two sets of parameter values. Values travel only as bind parameters. `prepare%` takes a query that names no request value, since Lean's kernel has to evaluate it while the program builds.
+
+The theorem covers named parameters. A literal value in an expression also travels as a bind parameter, and tests check that against Postgres. A limit, an offset and an interval's amount are numbers that the compiler writes into the text as digits. The theorem holds for any `Prepared`, so it says that filling the parameters adds nothing to the text, and it doesn't say where the text came from. A proof that lean-linq's compiler keeps every literal out of the text is open, and the [lean-linq note](docs/design/lean-linq.md#what-espal-adds) records how far the attempt got.
 
 The guarantee breaks in these cases:
 

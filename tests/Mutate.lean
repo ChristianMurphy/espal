@@ -58,6 +58,12 @@ def query : String :=
 def paging : String :=
   "packages/espal-core/EspalCore/Paging.lean"
 
+def prepared : String :=
+  "packages/espal-query/EspalQuery/Prepared.lean"
+
+def wire : String :=
+  "packages/espal-query/EspalQuery/Wire.lean"
+
 def guarded : String :=
   "packages/espal-core/EspalCore/Guarded.lean"
 
@@ -186,7 +192,45 @@ def mutations : List Mutation :=
       "  | segment :: rest => 1 :: (segment.toUTF8.data.toList ++ segmentBytes rest)", .proof⟩,
     ⟨"paging: the pager signs for no tenant", cursor,
       "    | key :: _ => Cursor.sign key scope expires position",
-      "    | key :: _ => Cursor.sign key { scope with tenant := none } expires position", .proof⟩]
+      "    | key :: _ => Cursor.sign key { scope with tenant := none } expires position", .proof⟩,
+    -- Prepared queries.
+    ⟨"prepared: a placeholder has no cast", prepared,
+      "(entry.1, \"$\" ++ Text.nat (index + 1) ++ \"::\" ++ type)",
+      "(entry.1, \"$\" ++ Text.nat (index + 1))", .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: placeholders count from zero", prepared,
+      "(entry.1, \"$\" ++ Text.nat (index + 1) ++ \"::\" ++ type)",
+      "(entry.1, \"$\" ++ Text.nat index ++ \"::\" ++ type)", .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: a nullable parameter is prepared", prepared,
+      "        if type.nullable then .error (.nullable name) else .ok (.named name, pgType type.ty)",
+      "        .ok (.named name, pgType type.ty)", .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: a parameter's name can start a cast", prepared,
+      "    if !plainName name then .error (.name name)", "    if false then .error (.name name)",
+      .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: two parameters share a placeholder", prepared,
+      "  if let some placeholder := repeated? (compiled.params.toList.map (·.1)) then",
+      "  if let some placeholder := repeated? [] then", .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: any parameter of the name binds a slot", prepared,
+      "  match params.find? (·.1 == name) with\n  | some (_, type) => !type.nullable",
+      "  match params.find? (fun p => p.1 == name && !p.2.nullable) with\n  | some (_, type) => !type.nullable",
+      .proof⟩,
+    ⟨"prepared: a slot takes the first parameter's value", prepared,
+      "  (env.toCells.find? (·.1 == name)).bind", "  env.toCells.head?.bind", .proof⟩,
+    ⟨"prepared: a row with too many cells is read", prepared,
+      "  | [], _ :: _ => .error \"a row has more cells than the query's schema\"",
+      "  | [], _ :: _ => .ok .nil", .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: an int8 is cast to int4", prepared, "  | .long => \"int8\"",
+      "  | .long => \"int4\"", .tests "EspalTests.QueryPrepared"⟩,
+    ⟨"prepared: the text holds a parameter's value", prepared, "  { sql := p.sql, params :=",
+      "  { sql := p.sql ++ ((p.slots.map (Slot.text env)).headD \"\"), params :=", .proof⟩,
+    ⟨"prepared: a name inside a string is replaced", wire,
+      "    scan entries rest (if b == quote then .plain else .quoted quote) (b :: done)",
+      "    scan entries rest .plain (b :: done)", .tests "EspalTests.QueryWire"⟩,
+    ⟨"prepared: the shorter placeholder wins", wire,
+      "(best.map (·.1.length)).getD 0 < entry.1.length then some entry",
+      "(best.map (·.1.length)).getD 0 ≥ entry.1.length || best.isNone then some entry",
+      .tests "EspalTests.QueryWire"⟩,
+    ⟨"prepared: a cast's second colon starts a name", wire, "if rest.head? == some 58 then scan",
+      "if rest.head? == some 0 then scan", .tests "EspalTests.QueryWire"⟩]
 
 /-- How often `part` occurs in `whole`. -/
 def occurrences (whole part : String) : Nat :=

@@ -5,8 +5,13 @@ Authors: Christian Murphy
 -/
 module
 
+public import EspalQuery.Prepared
+public import EspalQuery.Syntax
+public import EspalQuery.Wire
+
 /-!
 # espal-query
 
-Espal's query layer, statement budgets, evaluator and SQL dialects.
+Espal's query layer, on [lean-linq](https://github.com/palladin/lean-linq)'s query core. A
+lean-linq query is prepared for Postgres once, and each request fills its parameters.
 -/

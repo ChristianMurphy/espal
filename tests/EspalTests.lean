@@ -31,6 +31,8 @@ import EspalTests.LinkUrl
 import EspalTests.Lint
 import EspalTests.Member
 import EspalTests.Once
+import EspalTests.QueryPrepared
+import EspalTests.QueryWire
 import EspalTests.ReadOnly
 import EspalTests.Redirect
 import EspalTests.Route
