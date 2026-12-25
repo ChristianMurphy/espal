@@ -86,6 +86,19 @@ theorem digit_of_value? {c : Char} {value : Nat} (found : value? c = some value)
   obtain ⟨small, at_, _⟩ := List.idxOf?_eq_some_iff.mp found
   exact ⟨by simp [digit, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem small, at_], small⟩
 
+/-- Four characters with known values decode to three bytes. `decodeList_encodeList` goes through
+this lemma, since lean4lean reports deep recursion on a proof that unfolds `decodeList` on the
+encoder's output. -/
+theorem decodeList_four {w x y z : Char} {rest : List Char} {vw vx vy vz : Nat} {tail : List UInt8}
+    (hw : value? w = some vw) (hx : value? x = some vx) (hy : value? y = some vy)
+    (hz : value? z = some vz) (ht : decodeList rest = some tail) :
+    decodeList (w :: x :: y :: z :: rest) =
+      some
+        (UInt8.ofNat ((vw * 262144 + vx * 4096 + vy * 64 + vz) / 65536) ::
+          UInt8.ofNat ((vw * 262144 + vx * 4096 + vy * 64 + vz) / 256 % 256) ::
+          UInt8.ofNat ((vw * 262144 + vx * 4096 + vy * 64 + vz) % 256) :: tail) := by
+  simp [decodeList, hw, hx, hy, hz, ht]
+
 theorem decodeList_encodeList (bytes : List UInt8) :
     decodeList (encodeList bytes) = some bytes := by
   induction bytes using encodeList.induct with
@@ -93,10 +106,9 @@ theorem decodeList_encodeList (bytes : List UInt8) :
     have ha := a.toNat_lt
     have hb := b.toNat_lt
     have hc := c.toNat_lt
-    simp only [encodeList, decodeList, bind, Option.bind]
-    rw [value?_digit _ (by omega), value?_digit _ (by omega), value?_digit _ (by omega),
-      value?_digit _ (by omega)]
-    simp only [ih]
+    simp only [encodeList]
+    rw [decodeList_four (value?_digit _ (by omega)) (value?_digit _ (by omega))
+        (value?_digit _ (by omega)) (value?_digit _ (by omega)) ih]
     have e1 :
       ∀ n,
         n = a.toNat * 65536 + b.toNat * 256 + c.toNat →
