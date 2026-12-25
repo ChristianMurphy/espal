@@ -409,20 +409,20 @@ def cursors : IO Unit := do
   let some acme := Tenant.ofString? "acme" | throw (IO.userError "acme should be a tenant")
   let some globex := Tenant.ofString? "globex" | throw (IO.userError "globex should be a tenant")
   let keys := Mac.keys [root] .cursor
-  let scope : Cursor.Scope := ⟨some acme, "/assessments", [("class", "7"), ("sort", "-due")]⟩
+  let scope : Cursor.Scope := ⟨some acme, ["assessments"], [("class", "7"), ("sort", "-due")]⟩
   -- The position holds a `0` and a `1`, the two bytes a frame writes in two.
   let position := "2026-01-05".toUTF8 ++ ⟨#[0, 1]⟩ ++ "id42".toUTF8
   let expires : UInt64 := 4102444800
   let now := 1800000000
   -- Python's `hmac` and `struct` modules wrote these two from the same key, scope and position.
   let fromPython :=
-    "AAAAAPSGVwAyMDI2LTAxLTA1AAFpZDQy.2d2G2GBTXdF5Lv38Z_6feej6TKT6HnwsM1sMbvNoos-Cc1QFHCl8E5ZHcOAyxfsa"
-  let bare := "AAAAAPSGVwA.CcFlh26STcQCh7_kjtqtU8k5LOQO_YdjVBe8VUQsYAVNV5OxTyj9fxhmKbuFn-XA"
+    "AAAAAPSGVwAyMDI2LTAxLTA1AAFpZDQy.YkDfrIrnFVeiUuAKa7XL3vDtUuQ5A6y6DG7bR8bKtNYCf9ebw9BKQD7K_6rzpztQ"
+  let bare := "AAAAAPSGVwA.9JEKAvF9-pfivAZNYpHQo6pqtIFyHq4LgG-jjrHLtcw_YUvcSOXcMzHpO6CR2nDH"
   let cursor := Cursor.sign key scope expires position
   check s!"sign should write Python's cursor, and wrote {cursor}" (cursor == fromPython)
   check "verify should read the position back"
       (gives (Cursor.verify keys scope now cursor) position)
-  let open_ : Cursor.Scope := ⟨none, "/fortunes", []⟩
+  let open_ : Cursor.Scope := ⟨none, ["fortunes"], []⟩
   check "sign should write Python's cursor for no tenant, no filters and an empty position"
       (Cursor.sign key open_ expires .empty == bare)
   check "verify should read an empty position" (gives (Cursor.verify keys open_ now bare) .empty)
@@ -430,9 +430,13 @@ def cursors : IO Unit := do
   let elsewhere : List (String × Cursor.Scope) :=
     [("another tenant", { scope with tenant := some globex }),
       ("no tenant", { scope with tenant := none }),
-      ("another collection", { scope with collection := "/results" }),
+      ("another collection", { scope with collection := ["results"] }),
       ("a collection that the cursor's is the start of",
-        { scope with collection := "/assessments/7" }),
+        { scope with collection := ["assessments", "7"] }),
+      ("a collection of one segment that holds a `/`",
+        { scope with collection := ["assessments/7"] }),
+      ("the collection's segment split in two", { scope with collection := ["assess", "ments"] }),
+      ("no collection", { scope with collection := [] }),
       ("another filter value", { scope with filters := [("class", "8"), ("sort", "-due")] }),
       ("another sort order", { scope with filters := [("class", "7"), ("sort", "due")] }),
       ("no filters", { scope with filters := [] }),
@@ -447,10 +451,10 @@ def cursors : IO Unit := do
         { scope with filters := [("class", "7s"), ("ort", "-due")] }),
       ("a byte moved from the collection to a filter",
         { scope with
-          collection := "/assessment", filters := [("sclass", "7"), ("sort", "-due")] }),
+          collection := ["assessment"], filters := [("sclass", "7"), ("sort", "-due")] }),
       ("the tenant's name moved into the collection",
         { scope with
-          tenant := none, collection := "acme/assessments" })]
+          tenant := none, collection := ["acme", "assessments"] })]
   for (name, moved) in elsewhere do
     check s!"a cursor should be refused as forged for {name}"
         (turnsAway (Cursor.verify keys moved now cursor) .forged)
@@ -524,6 +528,89 @@ def cursors : IO Unit := do
   check "the parts swapped should not be accepted"
       (!gives (Cursor.verify keys scope now (macText ++ "." ++ payloadText)) position)
 
+/-- Whether `result` holds `position`. -/
+def starts {π : Type} [BEq π] (result : Except Cursor.Refusal (After π)) (position : Option π) :
+    Bool :=
+  match result with
+  | .ok after => after.position? == position
+  | .error _ => false
+
+/-- Whether `result` is the refusal `refusal`. -/
+def stops {π : Type} (result : Except Cursor.Refusal (After π)) (refusal : Cursor.Refusal) : Bool :=
+  match result with
+  | .ok _ => false
+  | .error found => found == refusal
+
+def pagers : IO Unit := do
+  let some root := Mac.Root.ofSecret? (.wrap (filled 48 0x0b))
+    | throw (IO.userError "a root of 48 bytes was refused")
+  let some newer := Mac.Root.ofSecret? (.wrap (filled 48 0x0c))
+    | throw (IO.userError "a root of 48 bytes was refused")
+  let some acme := Tenant.ofString? "acme" | throw (IO.userError "acme should be a tenant")
+  let some globex := Tenant.ofString? "globex" | throw (IO.userError "globex should be a tenant")
+  let pager := Pager.ofKeys (Mac.keys [root] .cursor)
+  let path := ["classes", "7", "assessments"]
+  let query : Query := [("limit", "10"), ("sort", "-due"), ("cursor", "old")]
+  let scope := Paging.scope (some acme) path query
+  let position : String × Nat := ("2026-01-05", 42)
+  let expires : UInt64 := 2000
+  let link := Paging.next pager scope expires path query position
+  check "a next link should keep the path" (link.path == path)
+  check "a next link should keep the query and replace the cursor"
+      (link.query.map (·.1) == ["limit", "sort", "cursor"] &&
+        (link.query.filter (·.1 == "cursor")).length == 1 &&
+        link.query.find? (·.1 == "cursor") != some ("cursor", "old"))
+  check "a next link's URL should hold no `>`" (!(toString link).contains '>')
+  let read (tenant : Option Tenant) (path : List String) (query : Query) (seconds : Nat := 1000) :
+    Except Cursor.Refusal (After (String × Nat)) :=
+    Paging.after? pager (Paging.scope tenant path query) seconds query
+  check "the next link's request should start at the position"
+      (starts (read (some acme) link.path link.query) (some position))
+  check "a request with no cursor should start at the first page"
+      (starts (read (some acme) path [("limit", "10")]) none)
+  let cursor := ((link.query.find? (·.1 == "cursor")).map (·.2)).getD ""
+  check "another page size should keep the cursor good"
+      (starts (read (some acme) path [("limit", "50"), ("sort", "-due"), ("cursor", cursor)])
+        (some position))
+  check "`limit` moved after the sort should keep the cursor good"
+      (starts (read (some acme) path [("sort", "-due"), ("limit", "10"), ("cursor", cursor)])
+        (some position))
+  check "another sort should refuse the cursor"
+      (stops (read (some acme) path [("limit", "10"), ("sort", "due"), ("cursor", cursor)]) .forged)
+  check "a parameter the cursor wasn't signed with should refuse it"
+      (stops (read (some acme) path (link.query ++ [("term", "2")])) .forged)
+  check "another tenant should refuse the cursor"
+      (stops (read (some globex) link.path link.query) .forged)
+  check "no tenant should refuse the cursor" (stops (read none link.path link.query) .forged)
+  check "another class in the path should refuse the cursor"
+      (stops (read (some acme) ["classes", "8", "assessments"] link.query) .forged)
+  check "a path of one segment with the same text should refuse the cursor"
+      (stops (read (some acme) ["classes/7/assessments"] link.query) .forged)
+  check "the cursor should be refused at its expiry"
+      (stops (read (some acme) link.path link.query 2000) .expired)
+  check "two cursors should be refused"
+      (stops (read (some acme) path (link.query ++ [("cursor", cursor)])) .malformed)
+  check "a position of another type should be refused"
+      (match
+        Paging.after? (π := Nat) pager (Paging.scope (some acme) link.path link.query) 1000
+          link.query with
+      | .error .malformed => true
+      | _ => false)
+  -- Rotation. A new root goes first, and the old one still reads its cursors.
+  let rotated := Pager.ofKeys (Mac.keys [newer, root] .cursor)
+  check "a pager with a newer key first should still read the old cursor"
+      (starts (Paging.after? (π := String × Nat) rotated scope 1000 link.query) (some position))
+  let fresh := Paging.next rotated scope expires path query position
+  check "a pager should sign with its first key"
+      (stops (read (some acme) fresh.path fresh.query) .forged &&
+        starts (Paging.after? (π := String × Nat) rotated scope 1000 fresh.query) (some position))
+  let empty := Pager.ofKeys []
+  check "a pager with no keys should read nothing it writes"
+      (stops
+        (Paging.after? (π := String × Nat) empty scope 1000
+          (Paging.next empty scope expires path query position).query)
+        .malformed)
+
 public def main : IO UInt32 := do
   for (key, message, mac) in vectors do
     let found := hmacSha384 key message
@@ -533,5 +620,6 @@ public def main : IO UInt32 := do
   tokens
   kinds
   cursors
+  pagers
   IO.println "auth-test: every check passed"
   return 0

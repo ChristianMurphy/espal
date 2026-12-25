@@ -66,7 +66,7 @@ Espal prefers depending on existing Lean libraries to writing its own, and it ma
 Every app gets these unless it opts out. The numbers are starting points, and [load testing](#load-testing-and-behavior-under-faults) checks them.
 
 - **Limits.** Request bodies up to 1 MiB, at most 1,000 rows per query, at most 10 statements per request, and a 5-second deadline. An app changes them in one place, and a route can override them.
-- **Collections.** Lists use keyset pagination, with 25 items by default and 100 at most. Espal signs each cursor and ties it to the filters and the tenant, and responses carry `Link` headers (RFC 8288). Filtering and sorting accept only fields the route declares. Every sort ends on a unique key, so pages never overlap. Keyset pages don't form a snapshot, so rows written between requests can appear or vanish. `Page` and `PageSize` exist, and a handler still writes its own next link. Cursors in those links are still to come.
+- **Collections.** Lists use keyset pagination, with 25 items by default and 100 at most. Espal signs each cursor and ties it to the filters and the tenant, and responses carry `Link` headers (RFC 8288). Filtering and sorting accept only fields the route declares. Every sort ends on a unique key, so pages never overlap. Keyset pages don't form a snapshot, so rows written between requests can appear or vanish. A list handler takes an `After` and returns a `Paged`, and the table signs the next position into the `Link` header. The handler still writes its own keyset query.
 - **Errors.** Errors follow RFC 9457 problem details, and a validation error names the field that failed.
 - **Safe writes.** Updates check `ETag` against `If-Match` and answer `412` on a mismatch, as RFC 9110 allows. Writes accept idempotency keys, using the header from the IETF draft, which expired in April 2026 without becoming an RFC. Each type declares which fields a request can write and which a response can show.
 - **Signatures.** The goal is that every token, session and cursor Espal issues uses algorithms that NIST approves, at the sizes the NSA's CNSA 2.0 suite names. Those are SHA-384 or SHA-512, AES-256, ML-DSA-87 and ML-KEM-1024, and no quantum computer is known to break them. Espal signs with HMAC-SHA384 under a key of at least 48 random bytes. An identity provider chooses its own algorithm, so [sign-in with OpenID Connect](#every-endpoint-checks-permission) is the exception.
@@ -436,7 +436,7 @@ Each kind of signed value has its own key. `Mac.Kind` lists four kinds, which ar
 - `Mac.Key.ofSecret?` makes an access-token key from a raw secret, for tokens that another system signs. No other kind takes a raw secret.
 - Sessions and CSRF tokens have keys and no format yet.
 
-A pagination cursor is signed with the cursor key. `Cursor.sign` takes a `Cursor.Scope`, an expiry in seconds and a position, and `Cursor.verify` gives the position back. The scope holds the tenant, the collection's name and the filters. The server builds it from each request and never reads it from the cursor.
+A pagination cursor is signed with the cursor key. `Cursor.sign` takes a `Cursor.Scope`, an expiry in seconds and a position, and `Cursor.verify` gives the position back. The scope holds the tenant, the path segments of the list's route and the filters. `Paging.scope` builds it from each request, and never reads it from the cursor. It covers every query value but `cursor` and `limit`, so a filter the handler reads can't be left out.
 
 - The MAC covers the scope, the expiry and the position. A cursor sent for another tenant, to another collection or with other filters has the wrong MAC and is refused.
 - `Cursor.message_injective` shows that two different scopes, expiries or positions never give the MAC the same input. Each text in the scope ends with a mark that the text can't hold, so no byte moves from one filter into the next.
@@ -446,9 +446,12 @@ A pagination cursor is signed with the cursor key. `Cursor.sign` takes a `Cursor
 
 What the cursor check leaves out:
 
-- No list endpoint makes a cursor yet. The query layer still has to build the scope and the position, and to answer a refused cursor with a `400`.
+- `Paging.after?_next` shows that the request for a next link reads back the position the link was built from, for any pager that reads back what it writes. `Paging.verified_of_after?` shows that a position reaches a handler only through one cursor the pager accepted for the request's scope. `Pager.ofKeys_lawful` shows that the pager built from cursor keys is such a pager.
+- No theorem covers the code that the `api` command writes around those functions. Tests with a pager that computes no MAC check a paged table at compile time, and `auth-test` checks the same functions with the real MAC.
+- A parameter the handler ignores also ties the cursor, so a client that adds one between pages gets `400`.
+- A handler writes its own keyset query and picks its own position. The query layer still has to build both from a declared sort.
 - A sort on a column that the response hides would show that column's value in the cursor. Such a list needs an encrypted cursor, which Espal doesn't have.
-- The caller picks the lifetime. A cursor outlives a change to the user's permissions until it expires, so each page still runs the permission check and the tenant's row policy.
+- A cursor stays good for a day unless the app sets another lifetime. A cursor outlives a change to the user's permissions until it expires, so each page still runs the permission check and the tenant's row policy.
 - The filters are compared in the order the server writes them. Two requests with the same filters in another order need the server to sort them first.
 - `verify` works over lists of bytes and characters. A version over byte arrays, with a benchmark, is still to come.
 

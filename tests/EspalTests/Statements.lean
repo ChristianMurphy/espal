@@ -1128,3 +1128,65 @@ info: Espal.Link.toString_plain (link : Espal.Link) (c : Char) : c ∈ link.toSt
 /-- info: 'Espal.Link.toString_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.Link.toString_plain
+
+/--
+info: @Espal.Paging.scope_next : ∀ {π : Type} [inst : Espal.Position π] (pager : Espal.Pager) (tenant : Option Espal.Tenant)
+  (path : List String) (query : Espal.Query) (expires : UInt64) (position : π),
+  Espal.Paging.scope tenant path
+      (Espal.Paging.next pager (Espal.Paging.scope tenant path query) expires path query position).query =
+    Espal.Paging.scope tenant path query
+-/
+#guard_msgs in
+#check @Espal.Paging.scope_next
+
+/-- info: 'Espal.Paging.scope_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Paging.scope_next
+
+/--
+info: @Espal.Paging.after?_next : ∀ {π : Type} [inst : Espal.Position π] (pager : Espal.Pager),
+  pager.Lawful →
+    ∀ (tenant : Option Espal.Tenant) (path : List String) (query : Espal.Query) (expires : UInt64) (seconds : Nat)
+      (position : π),
+      seconds < expires.toNat →
+        ∃ after,
+          Espal.Paging.after? pager (Espal.Paging.scope tenant path query) seconds
+                (Espal.Paging.next pager (Espal.Paging.scope tenant path query) expires path query position).query =
+              Except.ok after ∧
+            after.position? = some position
+-/
+#guard_msgs in
+#check @Espal.Paging.after?_next
+
+/-- info: 'Espal.Paging.after?_next' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Paging.after?_next
+
+/--
+info: @Espal.Paging.verified_of_after? : ∀ {π : Type} [inst : Espal.Position π] (pager : Espal.Pager)
+  (scope : Espal.Cursor.Scope) (seconds : Nat) (query : Espal.Query) (position : π) (after : Espal.After π),
+  Espal.Paging.after? pager scope seconds query = Except.ok after →
+    after.position? = some position →
+      ∃ text bytes,
+        List.map (fun x => x.snd) (List.filter (fun x => x.fst == "cursor") query) = [text] ∧
+          pager.verify scope seconds text = Except.ok bytes ∧ Espal.Position.read? bytes = some position
+-/
+#guard_msgs in
+#check @Espal.Paging.verified_of_after?
+
+/--
+info: 'Espal.Paging.verified_of_after?' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Paging.verified_of_after?
+
+/--
+info: Espal.Pager.ofKeys_lawful (keys : List (Espal.Mac.Key Espal.Mac.Kind.cursor)) (nonempty : keys ≠ []) :
+  (Espal.Pager.ofKeys keys).Lawful
+-/
+#guard_msgs in
+#check Espal.Pager.ofKeys_lawful
+
+/-- info: 'Espal.Pager.ofKeys_lawful' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Pager.ofKeys_lawful

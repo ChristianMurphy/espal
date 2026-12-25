@@ -36,29 +36,37 @@ meta def tenant (id : String) : Option Tenant :=
 /-! A scope's bytes, which Python's reference in `AuthTest.lean` writes the same way. -/
 
 #guard
-  (Cursor.Scope.mk (tenant "acme") "/a" [("x", "y")]).bytes ==
-    [1, 97, 99, 109, 101, 0, 47, 97, 0, 1, 120, 0, 121, 0, 0]
+  (Cursor.Scope.mk (tenant "acme") ["a"] [("x", "y")]).bytes ==
+    [1, 97, 99, 109, 101, 0, 1, 97, 0, 0, 1, 120, 0, 121, 0, 0]
 
-#guard (Cursor.Scope.mk none "" []).bytes == [0, 0, 0]
+#guard (Cursor.Scope.mk none [] []).bytes == [0, 0, 0]
 
 /-- Whether two scopes give different bytes. -/
 meta def apart (first second : Cursor.Scope) : Bool :=
   first.bytes != second.bytes
 
 -- No tenant and a collection that starts with the tenant's name.
-#guard apart ⟨tenant "acme", "/a", []⟩ ⟨none, "acme/a", []⟩
+#guard apart ⟨tenant "acme", ["a"], []⟩ ⟨none, ["acme", "a"], []⟩
+
+-- One segment that holds a `/`, and two segments.
+#guard apart ⟨none, ["a/b"], []⟩ ⟨none, ["a", "b"], []⟩
+
+#guard apart ⟨none, ["a", ""], []⟩ ⟨none, ["a"], []⟩
+
+-- A segment moved into a filter.
+#guard apart ⟨none, ["a", "b"], [("c", "d")]⟩ ⟨none, ["a"], [("b", "c"), ("d", "")]⟩
 
 -- A byte moved between a filter's name and its value, and between two filters.
-#guard apart ⟨none, "/a", [("ab", "c")]⟩ ⟨none, "/a", [("a", "bc")]⟩
+#guard apart ⟨none, ["a"], [("ab", "c")]⟩ ⟨none, ["a"], [("a", "bc")]⟩
 
-#guard apart ⟨none, "/a", [("a", "b"), ("c", "d")]⟩ ⟨none, "/a", [("a", "bc"), ("", "d")]⟩
+#guard apart ⟨none, ["a"], [("a", "b"), ("c", "d")]⟩ ⟨none, ["a"], [("a", "bc"), ("", "d")]⟩
 
-#guard apart ⟨none, "/a", [("a", "b")]⟩ ⟨none, "/a", [("a", "b"), ("", "")]⟩
+#guard apart ⟨none, ["a"], [("a", "b")]⟩ ⟨none, ["a"], [("a", "b"), ("", "")]⟩
 
-#guard apart ⟨none, "/a", [("a", "b"), ("c", "d")]⟩ ⟨none, "/a", [("c", "d"), ("a", "b")]⟩
+#guard apart ⟨none, ["a"], [("a", "b"), ("c", "d")]⟩ ⟨none, ["a"], [("c", "d"), ("a", "b")]⟩
 
 -- A filter that holds the bytes of an end mark and of a filter's start.
-#guard apart ⟨none, "/a", [("a", "b\x00\x01c")]⟩ ⟨none, "/a", [("a", "b"), ("c", "")]⟩
+#guard apart ⟨none, ["a"], [("a", "b\x00\x01c")]⟩ ⟨none, ["a"], [("a", "b"), ("c", "")]⟩
 
 /-! The expiry is eight bytes, the highest first. -/
 
@@ -74,8 +82,8 @@ meta def apart (first second : Cursor.Scope) : Bool :=
 
 -- The message is the scope, the expiry and the position, and the payload leaves the scope out.
 #guard
-  (Cursor.message ⟨none, "a", []⟩ 258 ⟨#[7, 0]⟩).data ==
-    #[0, 97, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 7, 0]
+  (Cursor.message ⟨none, ["a"], []⟩ 258 ⟨#[7, 0]⟩).data ==
+    #[0, 1, 97, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 7, 0]
 
 #guard (Cursor.payload 258 ⟨#[7, 0]⟩).data == #[0, 0, 0, 0, 0, 0, 1, 2, 7, 0]
 

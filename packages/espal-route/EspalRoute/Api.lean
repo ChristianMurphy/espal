@@ -13,6 +13,7 @@ public import EspalCore.Guarded
 public import EspalCore.Handler
 public import EspalCore.IfNoneMatch
 public import EspalCore.Reply
+public import EspalRoute.Page
 public import EspalRoute.Table
 public meta import EspalRoute.Table
 public meta import Lean.Elab.Command
@@ -37,6 +38,8 @@ and only a POST, PUT, PATCH or DELETE row takes one. A request without the heade
 An argument of type `IfAbsent` reads `If-None-Match: *` in the same way, on a POST, PUT or PATCH
 row, and a handler takes one of the two. Every GET row's reply is checked against the request's
 `If-None-Match` header, and a tagged reply that matches becomes `304`.
+An argument of type `After` holds the position from the request's `cursor`, on a GET row whose
+handler returns a `Paged`. A refused cursor gets `400`, and such a row has no `linkTo` theorem.
 An argument with no capture of its name reads the query parameter of that name
 when its type has a `FromQuery` instance. At most one other argument is left, and it is the request
 body. Its type needs a `FromBody` instance, and only a POST, PUT or PATCH row takes one. The result type
@@ -129,9 +132,10 @@ theorem Api.mem_allowed_iff {α : Type u} (t : Api α) (path : List String) (m :
 server. `none` means no route matches the method and path. -/
 def Api.reply? (t : Api Guarded) (method : Std.Http.Method) (path : List String)
     (query : Query := []) (head : Head := {}) (body : ByteArray := ByteArray.empty)
-    (world : World := { clock := 0 }) (identity : Option Identity := none) : Option Reply :=
+    (world : World := { clock := 0 }) (identity : Option Identity := none)
+    (pager : Option Pager := none) : Option Reply :=
   match matchTable t.routes method path with
-  | some (_, guarded) => some ((guarded.reply identity query head body).value world)
+  | some (_, guarded) => some ((guarded.replyWith identity pager query head body).value world)
   | none => none
 
 /-- The decoded path of a link to `handler`, as a function of the handler's arguments after the
@@ -235,6 +239,8 @@ private meta structure Row where
   ifMatch? : Option Name
   /-- The `IfAbsent` argument that the `If-None-Match` header fills, if the handler has one. -/
   ifAbsent? : Option Name
+  /-- The `After` argument that the request's cursor fills, if the handler has one. -/
+  after? : Option Name
   /-- Whether the handler takes a `Member`, so the row needs one. -/
   member : Bool
 
@@ -280,6 +286,7 @@ private meta structure Signature where
   key? : Option Name
   ifMatch? : Option Name
   ifAbsent? : Option Name
+  after? : Option Name
   /-- Whether the handler takes a `Member`, so the row needs one. -/
   member : Bool
 
@@ -287,6 +294,16 @@ private meta structure Signature where
 private meta def hasInstance (cls : Name) (type : Expr) : MetaM Bool := do
   try
     return (← trySynthInstance (← mkAppM cls #[type])) matches .some _
+  catch _ =>
+    return false
+
+/-- Whether `result` is a page that a cursor continues, which a handler with an `After` returns. -/
+private meta def hasToPaged (result : Expr) : MetaM Bool := do
+  try
+    let item ← mkFreshExprMVar (mkSort Level.one)
+    let position ← mkFreshExprMVar (mkSort Level.one)
+    let cls := mkApp3 (mkConst ``Espal.ToPaged [← getDecLevel result]) result item position
+    return (← trySynthInstance cls) matches .some _
   catch _ =>
     return false
 
@@ -331,6 +348,7 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
     let mut key? : Option Name := none
     let mut ifMatch? : Option Name := none
     let mut ifAbsent? : Option Name := none
+    let mut after? : Option Name := none
     for decl in decls[1:] do
       if isLink decl then
         continue
@@ -371,6 +389,14 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
           throwError m!"handler `{shown}` takes `{name} : IfAbsent`, which the `If-None-Match` \
             header fills.\nOnly a POST, PUT or PATCH row takes one, and this row is {methodText}."
         ifAbsent? := some name
+      else if (← whnfR decl.type).isAppOf ``Espal.After then
+        if let some first := after? then
+          throwError m!"handler `{shown}` takes `{first}` and `{name}` as `After` values, and a \
+            request sends one cursor."
+        unless methodText == "GET" do
+          throwError m!"handler `{shown}` takes `{name} : After`, which the request's cursor \
+            fills.\nOnly a GET row takes one, and this row is {methodText}."
+        after? := some name
       else if ← hasInstance ``Espal.FromQuery decl.type then
         queries := queries.push name
         if ← hasLawfulQuery decl.type then
@@ -397,12 +423,16 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
     if result.hasAnyFVar fun f => xs.contains (.fvar f) then
       throwError m!"handler `{shown}` has a result type that depends on its arguments, so it \
         has no single reply type."
-    unless ← hasInstance ``Espal.ToAnswer result do
+    if let some name := after? then
+      unless ← hasToPaged result do
+        throwError m!"handler `{shown}` takes `{name} : After` and returns `{result}`.\nA handler \
+          that takes an `After` returns a `Paged`, alone or in `Eff` or `Fails`."
+    else unless ← hasInstance ``Espal.ToAnswer result do
       throwError m!"handler `{shown}` returns `{result}`, which has no `ToReply` instance.\n\
         Return `Text` for plain text, or a type that derives `Json`."
     let sig : Signature :=
       { args := args.toList, callArgs := callArgs.toList, queries := queries.toList
-        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key?, ifMatch?, ifAbsent?, member }
+        queryTypes? := queryTypes?.map (·.toList), body? := body?.map (·.1), key?, ifMatch?, ifAbsent?, after?, member }
     return sig
 
 /-- The syntax of `seg` as a `Routing.PathSeg` literal. -/
@@ -447,7 +477,9 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
   do
   let callArgs : Array Term := r.callArgs.toArray.map fun n => mkIdent n
   let call ← `($(mkCIdent r.handler) $(← accessSyntax r) $callArgs*)
-  if r.queries.isEmpty && r.key?.isNone && r.ifMatch?.isNone && r.ifAbsent?.isNone then
+  if
+      r.queries.isEmpty && r.key?.isNone && r.ifMatch?.isNone && r.ifAbsent?.isNone &&
+        r.after?.isNone then
     match r.body? with
     | none =>
       if r.methodText == "GET" then
@@ -460,7 +492,19 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
     let query ← `(query)
     let head ← `(head)
     let decode ← `(decode)
+    let pager ← `(pager)
     let mut reply ← `(Espal.ToAnswer.answer $call)
+    if let some after := r.after? then
+      let segs : Array Term ← r.segs.toArray.mapM segSyntax
+      let path ← `(Espal.Route.pathOf [$segs,*] $(← argsSyntax r.segs))
+      let tenant ←
+        if r.member then
+          `(some (Espal.Member.tenant $(memberIdent r)))
+        else
+          `(none)
+      reply ←
+        `(Espal.Paging.answer $pager $tenant $path $query fun $(funBinder (mkIdent after)) =>
+              Espal.ToPaged.run $call)
     if let some body := r.body? then
       reply ← `($decode fun $(funBinder (mkIdent body)) => $reply)
     for q in r.queries.reverse do
@@ -475,7 +519,10 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
       reply ← `(Espal.withKey $(quote r.scope) $head fun $(funBinder (mkIdent key)) => $reply)
     match r.body? with
     | none =>
-      `(Espal.Endpoint.noBody fun $query $head => $reply)
+      if r.after?.isSome then
+        `(Espal.Endpoint.paged fun $pager $query $head => $reply)
+      else
+        `(Espal.Endpoint.noBody fun $query $head => $reply)
     | some _ =>
       `(Espal.Endpoint.ofQueryBody fun $query $head $decode => $reply)
 
@@ -601,6 +648,7 @@ elab_rules : command
           callArgs := sig.callArgs, queries := sig.queries, queryTypes? := sig.queryTypes?
           body? := sig.body?, key? := sig.key?, ifMatch? := sig.ifMatch?
           ifAbsent? := sig.ifAbsent?
+          after? := sig.after?
           member := sig.member }
     -- The check `linksDisjoint` makes, run here so the error names both routes.
     let rowsArr := parsed
@@ -649,7 +697,8 @@ elab_rules : command
         | continue
       let linkArgs :=
         r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch? &&
-          some n != r.ifAbsent?
+          some n != r.ifAbsent? &&
+          some n != r.after?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind
@@ -743,12 +792,16 @@ elab_rules : command
           withExporting (isExporting := isPublic) <|
             addDecl (.thmDecl { name := declName, levelParams := [], type, value })
           addDeclarationRangesFromSyntax declName r.ref
-      -- The `linkTo` theorem, when every query argument can be written back.
+      -- The `linkTo` theorem, when every query argument can be written back. A paged row has
+      -- none, since its reply depends on the server's pager.
+      if r.after?.isSome then
+        continue
       let some queryTypes := r.queryTypes?
         | continue
       let linkArgs :=
         r.callArgs.filter fun n => some n != r.body? && some n != r.key? && some n != r.ifMatch? &&
-          some n != r.ifAbsent?
+          some n != r.ifAbsent? &&
+          some n != r.after?
       let linkTypes : List Term := linkArgs.map fun n =>
         match r.args.find? (·.1 == n), (r.queries.zip queryTypes).find? (·.1 == n) with
         | some (_, kind), _ => kindType kind

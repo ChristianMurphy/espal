@@ -6,6 +6,7 @@ Authors: Christian Murphy
 module
 
 public import EspalCore.Effect
+public import EspalCore.Paging
 public import EspalCore.Query
 
 /-!
@@ -68,6 +69,9 @@ inductive Endpoint where
   /-- The route answers from the query, the head and the bytes of a request body of type
   `mediaType`. -/
   | withBody (mediaType : String) (run : Query → Head → ByteArray → Eff Reply)
+  /-- The route answers a page of a list. It also gets the server's `Pager`, or `none` when the
+  server has none. -/
+  | paged (run : Option Pager → Query → Head → Eff Reply)
 
 /-- How a handler's result becomes a reply. -/
 class ToReply (α : Type) where
@@ -176,6 +180,13 @@ def Reply.badQuery (parameter detail : String) : Reply :=
         ",\"detail\":" ++
         jsonString detail ++
         "}").toUTF8,
+    []⟩
+
+/-- The `400` reply for a cursor that can't be used, as an RFC 9457 problem. It gives no reason,
+so a caller can't tell an expired cursor from a forged one. -/
+def Reply.badCursor : Reply :=
+  ⟨400, "application/problem+json",
+    "{\"type\":\"/problems/cursor\",\"title\":\"The cursor can't be used\",\"status\":400,\"detail\":\"Start the list again without a cursor.\"}".toUTF8,
     []⟩
 
 /-- The `400` reply for a request header that is missing or malformed, as an RFC 9457 problem. -/
@@ -290,7 +301,7 @@ def Endpoint.ofQueryBody {β : Type} [FromBody β]
 type. The server checks this before it reads the body. -/
 def Endpoint.refusal? (endpoint : Endpoint) (contentType : Option String) : Option Reply :=
   match endpoint with
-  | .noBody _ => none
+  | .noBody _ | .paged _ => none
   | .withBody mediaType _ =>
     if declaresMedia mediaType contentType then none else some (.unsupportedMedia mediaType)
 
@@ -302,6 +313,42 @@ def Endpoint.reply (endpoint : Endpoint) (query : Query) (head : Head) (body : B
   | some refusal, _ => pure refusal
   | none, .noBody run => run query head
   | none, .withBody _ run => run query head body
+  | none, .paged run => run none query head
+
+/-- `reply` on a server whose pager is `pager`. Only a paged endpoint reads it. -/
+def Endpoint.replyWith (endpoint : Endpoint) (pager : Option Pager) (query : Query) (head : Head)
+    (body : ByteArray) : Eff Reply :=
+  match endpoint with
+  | .paged run => run pager query head
+  | endpoint => endpoint.reply query head body
+
+/-- With no pager, `replyWith` is `reply`. -/
+@[simp]
+theorem Endpoint.replyWith_none (endpoint : Endpoint) (query : Query) (head : Head)
+    (body : ByteArray) :
+    endpoint.replyWith none query head body = endpoint.reply query head body := by
+  cases endpoint <;> rfl
+
+/-- An endpoint that isn't paged answers the same under every pager. -/
+@[simp]
+theorem Endpoint.replyWith_noBody (run : Query → Head → Eff Reply) (pager : Option Pager)
+    (query : Query) (head : Head) (body : ByteArray) :
+    (Endpoint.noBody run).replyWith pager query head body = run query head :=
+  rfl
+
+@[simp]
+theorem Endpoint.replyWith_withBody (mediaType : String)
+    (run : Query → Head → ByteArray → Eff Reply) (pager : Option Pager) (query : Query)
+    (head : Head) (body : ByteArray) :
+    (Endpoint.withBody mediaType run).replyWith pager query head body =
+      (Endpoint.withBody mediaType run).reply query head body :=
+  rfl
+
+@[simp]
+theorem Endpoint.replyWith_paged (run : Option Pager → Query → Head → Eff Reply)
+    (pager : Option Pager) (query : Query) (head : Head) (body : ByteArray) :
+    (Endpoint.paged run).replyWith pager query head body = run pager query head :=
+  rfl
 
 @[simp]
 theorem Endpoint.reply_noBody (run : Query → Head → Eff Reply) (query : Query) (head : Head)

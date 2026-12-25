@@ -8,6 +8,7 @@ import EspalTests.ApiErrors
 import EspalTests.ApiKey
 import EspalTests.ApiMethod
 import EspalTests.ApiPage
+import EspalTests.ApiPaged
 import EspalTests.ApiQuery
 import EspalTests.Atomically
 import EspalTests.Budget

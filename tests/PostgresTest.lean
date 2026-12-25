@@ -129,7 +129,7 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
           return some (reply.status, (String.fromUTF8? reply.body).getD "")
         | .error _ =>
           return some (500, "")
-      | .withBody .. =>
+      | .withBody .. | .paged .. =>
         return none
     | none =>
       return none

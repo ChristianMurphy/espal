@@ -7,7 +7,7 @@ module
 
 public import EspalAuth.Base64Url
 public import EspalAuth.Mac
-public import EspalCore.Tenant
+public import EspalCore.Paging
 
 /-!
 # Signed pagination cursors
@@ -25,6 +25,9 @@ MAC the same input. `Cursor.mac_of_verify` shows that an accepted cursor is one 
 for this scope under a listed key, and that it hasn't expired. `Cursor.verify_sign` shows that
 `verify` reads back what `sign` writes.
 
+`Pager.ofKeys` is the `Pager` a server passes to `serve`. It signs with its first key and accepts
+a cursor that any of its keys signed.
+
 A cursor is signed and not encrypted, so a client can read the position. No theorem says that a MAC
 is hard to forge.
 -/
@@ -32,27 +35,6 @@ is hard to forge.
 @[expose] public section
 
 namespace Espal.Cursor
-
-/-- What a cursor is tied to. A cursor made for one scope is refused for any other. -/
-structure Scope where
-  /-- Whose rows the list holds, or `none` for a list outside every tenant. -/
-  tenant : Option Tenant
-  /-- The list's name, such as its route. -/
-  collection : String
-  /-- The names and values of the filters and the sort order, in the order the server writes
-  them. -/
-  filters : List (String × String)
-  deriving DecidableEq, Repr
-
-/-- Why `verify` refused a cursor. -/
-inductive Refusal where
-  /-- The text isn't two base64url parts joined by a `.`, or holds no expiry. -/
-  | malformed
-  /-- No key gives the MAC for this scope. -/
-  | forged
-  /-- The time is at or after the cursor's expiry. -/
-  | expired
-  deriving Repr, DecidableEq
 
 /-- `bytes` with an end mark. A `0` ends the frame, and a `0` or `1` inside is written as two
 bytes that start with `1`, so no frame is the start of another. -/
@@ -71,6 +53,11 @@ def filterBytes : List (String × String) → List UInt8
   | [] => [0]
   | (name, value) :: rest => 1 :: (text name ++ (text value ++ filterBytes rest))
 
+/-- The path segments, each after a `1`, and a `0` at the end. -/
+def segmentBytes : List String → List UInt8
+  | [] => [0]
+  | segment :: rest => 1 :: (text segment ++ segmentBytes rest)
+
 /-- A tenant after a `1`, or a `0` for none. -/
 def tenantBytes : Option Tenant → List UInt8
   | none => [0]
@@ -78,7 +65,7 @@ def tenantBytes : Option Tenant → List UInt8
 
 /-- A scope as bytes. No scope's bytes are the start of another's. -/
 def Scope.bytes (scope : Scope) : List UInt8 :=
-  tenantBytes scope.tenant ++ (text scope.collection ++ filterBytes scope.filters)
+  tenantBytes scope.tenant ++ (segmentBytes scope.collection ++ filterBytes scope.filters)
 
 /-- The lowest `count` base-256 digits of `value`, the highest first. -/
 def digits : Nat → Nat → List UInt8
@@ -190,6 +177,25 @@ theorem filterBytes_append_inj {first second : List (String × String)}
       obtain ⟨rest, tail⟩ := ih same
       exact ⟨by rw [Prod.ext name value, rest], tail⟩
 
+theorem segmentBytes_append_inj {first second : List String} {restFirst restSecond : List UInt8}
+    (same : segmentBytes first ++ restFirst = segmentBytes second ++ restSecond) :
+    first = second ∧ restFirst = restSecond := by
+  induction first generalizing second with
+  | nil =>
+    cases second with
+    | nil => simpa [segmentBytes] using same
+    | cons segment second => simp [segmentBytes] at same
+  | cons segment first ih =>
+    cases second with
+    | nil => simp [segmentBytes] at same
+    | cons other
+      second =>
+      simp only [segmentBytes, List.cons_append, List.append_assoc, List.cons.injEq,
+        true_and] at same
+      obtain ⟨head, same⟩ := text_append_inj same
+      obtain ⟨rest, tail⟩ := ih same
+      exact ⟨by rw [head, rest], tail⟩
+
 theorem tenantBytes_append_inj {first second : Option Tenant} {restFirst restSecond : List UInt8}
     (same : tenantBytes first ++ restFirst = tenantBytes second ++ restSecond) :
     first = second ∧ restFirst = restSecond := by
@@ -270,7 +276,7 @@ theorem Scope.bytes_append_inj {first second : Scope} {restFirst restSecond : Li
     first = second ∧ restFirst = restSecond := by
   simp only [Scope.bytes, List.append_assoc] at same
   obtain ⟨tenant, same⟩ := tenantBytes_append_inj same
-  obtain ⟨collection, same⟩ := text_append_inj same
+  obtain ⟨collection, same⟩ := segmentBytes_append_inj same
   obtain ⟨filters, rest⟩ := filterBytes_append_inj same
   cases first
   cases second
@@ -408,3 +414,34 @@ theorem mac_of_verify {keys : List (Mac.Key .cursor)} {scope : Scope} {seconds :
   · cases accepted
 
 end Espal.Cursor
+
+namespace Espal
+
+/-- The pager of a server that signs cursors with the first of `keys` and accepts one that any
+of them signed. So a new key goes first, and an old one stays listed until its cursors expire. -/
+def Pager.ofKeys (keys : List (Mac.Key .cursor)) : Pager where
+  sign scope expires position :=
+    match keys with
+    | key :: _ => Cursor.sign key scope expires position
+    | [] => ""
+  verify := Cursor.verify keys
+
+theorem Pager.verify_ofKeys (keys : List (Mac.Key .cursor)) :
+    (Pager.ofKeys keys).verify = Cursor.verify keys :=
+  rfl
+
+theorem Pager.sign_ofKeys_cons (key : Mac.Key .cursor) (rest : List (Mac.Key .cursor)) :
+    (Pager.ofKeys (key :: rest)).sign = Cursor.sign key :=
+  rfl
+
+/-- With at least one key, `Pager.ofKeys` reads back each cursor it writes. -/
+theorem Pager.ofKeys_lawful (keys : List (Mac.Key .cursor)) (nonempty : keys ≠ []) :
+    (Pager.ofKeys keys).Lawful := by
+  match keys, nonempty with
+  | key :: rest, _ =>
+    intro scope expires position seconds live
+    rw [Pager.verify_ofKeys, Pager.sign_ofKeys_cons]
+    exact
+      Cursor.verify_sign (key :: rest) key scope expires position seconds List.mem_cons_self live
+
+end Espal
