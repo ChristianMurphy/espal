@@ -17,6 +17,7 @@ public import EspalCore.IfNoneMatch
 public import EspalCore.Interleaving
 public import EspalCore.Linearizable
 public import EspalCore.Once
+public import EspalCore.Paging
 public import EspalCore.Query
 public import EspalCore.ReadOnly
 public import EspalCore.Reply

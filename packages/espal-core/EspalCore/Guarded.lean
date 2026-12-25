@@ -97,6 +97,18 @@ def Guarded.reply (guarded : Guarded) (identity : Option Identity) (query : Quer
     (body : ByteArray) : Eff Reply :=
   (guarded.endpoint identity).reply query head body
 
+/-- `reply` on a server whose pager is `pager`. Only a paged endpoint reads it. -/
+def Guarded.replyWith (guarded : Guarded) (identity : Option Identity) (pager : Option Pager)
+    (query : Query) (head : Head) (body : ByteArray) : Eff Reply :=
+  (guarded.endpoint identity).replyWith pager query head body
+
+/-- With no pager, `replyWith` is `reply`. -/
+@[simp]
+theorem Guarded.replyWith_none (guarded : Guarded) (identity : Option Identity) (query : Query)
+    (head : Head) (body : ByteArray) :
+    guarded.replyWith identity none query head body = guarded.reply identity query head body :=
+  Endpoint.replyWith_none _ query head body
+
 @[simp]
 theorem Guarded.endpoint_open (endpoint : Endpoint) (identity : Option Identity) :
     (Guarded.open endpoint).endpoint identity = endpoint := by simp [Guarded.endpoint]

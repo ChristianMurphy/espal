@@ -55,6 +55,9 @@ def page : String :=
 def query : String :=
   "packages/espal-core/EspalCore/Query.lean"
 
+def paging : String :=
+  "packages/espal-core/EspalCore/Paging.lean"
+
 def guarded : String :=
   "packages/espal-core/EspalCore/Guarded.lean"
 
@@ -153,7 +156,37 @@ def mutations : List Mutation :=
       "⟨100, by decide, by decide⟩", .tests "EspalTests.ApiPage"⟩,
     ⟨"page: a malformed size reads as 1", query,
       "(((text.bind natOfDigits?).map PageSize.ofNat).getD .default)",
-      "(PageSize.ofNat ((text.bind natOfDigits?).getD 0))", .proof⟩]
+      "(PageSize.ofNat ((text.bind natOfDigits?).getD 0))", .proof⟩,
+    -- Paging with cursors.
+    ⟨"paging: the scope leaves out the tenant", paging, "  ⟨tenant, path, query.filter fun pair",
+      "  ⟨none, path, query.filter fun pair", .tests "EspalTests.ApiPaged"⟩,
+    ⟨"paging: the scope leaves out the path", paging, "  ⟨tenant, path, query.filter fun pair",
+      "  ⟨tenant, [], query.filter fun pair", .tests "EspalTests.ApiPaged"⟩,
+    ⟨"paging: the scope leaves out the filters", paging,
+      "query.filter fun pair => pair.1 != \"cursor\" && pair.1 != \"limit\"⟩",
+      "(query.filter fun pair => pair.1 != \"cursor\" && pair.1 != \"limit\").take 0⟩", .proof⟩,
+    ⟨"paging: the scope keeps the cursor", paging,
+      "query.filter fun pair => pair.1 != \"cursor\" && pair.1 != \"limit\"⟩",
+      "query.filter fun pair => pair.1 != \"limit\"⟩", .proof⟩,
+    ⟨"paging: a second cursor is ignored", paging, "  | _ :: _ :: _ => .error .malformed",
+      "  | text :: _ :: _ => (pager.verify scope seconds text).bind fun bytes =>\n    match Position.read? bytes with\n    | some position => .ok ⟨some position⟩\n    | none => .error .malformed",
+      .proof⟩,
+    ⟨"paging: the next link keeps the old cursor", paging,
+      "    query.filter (·.1 != \"cursor\") ++", "    query ++", .proof⟩,
+    ⟨"paging: a cursor stays good a second longer", page,
+      "let expires := UInt64.ofNat (seconds + pager.lifetime)",
+      "let expires := UInt64.ofNat (seconds + pager.lifetime + 1)", .tests "EspalTests.ApiPaged"⟩,
+    ⟨"paging: a refused cursor starts the list again", page, "      pure Reply.badCursor",
+      "      pure Reply.internalError", .tests "EspalTests.ApiPaged"⟩,
+    ⟨"paging: a pair's first part has no length", paging,
+      "  List.replicate first.length 1 ++ 0 :: (first ++ second)", "  0 :: (first ++ second)",
+      .proof⟩,
+    ⟨"paging: a path segment has no end mark", cursor,
+      "  | segment :: rest => 1 :: (text segment ++ segmentBytes rest)",
+      "  | segment :: rest => 1 :: (segment.toUTF8.data.toList ++ segmentBytes rest)", .proof⟩,
+    ⟨"paging: the pager signs for no tenant", cursor,
+      "    | key :: _ => Cursor.sign key scope expires position",
+      "    | key :: _ => Cursor.sign key { scope with tenant := none } expires position", .proof⟩]
 
 /-- How often `part` occurs in `whole`. -/
 def occurrences (whole part : String) : Nat :=
