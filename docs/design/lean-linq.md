@@ -62,5 +62,6 @@ Espal copies the core with its MIT notice, as the contributing guide allows, and
 ## Risks
 
 - One person maintains lean-linq.
+- lean-linq's evaluator orders text by code point, and Postgres orders it by the database's collation. Under `en_US.utf8` a name that starts with `'` sorts after `Ada`, and the evaluator puts it first. A theorem about the evaluator's order of text says nothing about such a server.
 - Nobody has measured what proofs cost on its representation yet, which is why the injection proof comes first.
 - Its errors come from instance search and tactics, so Espal's custom messages have to wrap them.

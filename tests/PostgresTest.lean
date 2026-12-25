@@ -850,7 +850,8 @@ def adults :=
     from p in people
     where p["Age"] >=. SqlExpr.param "min"
     where p["Age"] <. 70
-    orderBy p["Name"].desc
+    -- By a number, since a server orders text by its collation and the evaluator by code point.
+    orderBy p["Age"].desc
     select ![p["Name"].as "Name", p["Age"].as "Age"]}
 
 def page :=
