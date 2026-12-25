@@ -305,34 +305,63 @@ theorem message_injective (first second : Scope) (early late : UInt64) (a b : By
     cases b
     simp_all
 
+/-- `verify` accepts text whose parts are known. The parts are plain variables, and `verify_sign`
+goes through this lemma, since lean4lean reports deep recursion on a proof that unfolds `verify`
+on the text `sign` writes. -/
+theorem verify_of_parts {keys : List (Mac.Key .cursor)} {scope : Scope} {seconds : Nat}
+    {text : String} {mac : List Char} {held macBytes : ByteArray}
+    (dropped : text.toList.dropWhile (· != '.') = '.' :: mac)
+    (heldDecoded : Base64Url.decode? (String.ofList (text.toList.takeWhile (· != '.'))) = some held)
+    (macDecoded : Base64Url.decode? (String.ofList mac) = some macBytes)
+    (long : 8 ≤ held.data.toList.length)
+    (signed :
+      (keys.any fun key =>
+          sameBytes
+            (key.mac
+              (message scope (expiryOf (held.data.toList.take 8))
+                ⟨(held.data.toList.drop 8).toArray⟩))
+            macBytes) =
+        true)
+    (live : seconds < (expiryOf (held.data.toList.take 8)).toNat) :
+    verify keys scope seconds text = .ok ⟨(held.data.toList.drop 8).toArray⟩ := by
+  unfold verify
+  simp only [dropped, heldDecoded, macDecoded]
+  have big : 8 ≤ held.size := by rwa [Array.length_toList] at long
+  simp [big, signed, live]
+
 /-- `verify` reads back what `sign` writes, for the same scope, with a key on the list and before
 the cursor expires. -/
 theorem verify_sign (keys : List (Mac.Key .cursor)) (key : Mac.Key .cursor) (scope : Scope)
     (expires : UInt64) (position : ByteArray) (seconds : Nat) (listed : key ∈ keys)
     (live : seconds < expires.toNat) :
     verify keys scope seconds (sign key scope expires position) = .ok position := by
-  have same : ∀ bytes, ∃ k, k ∈ keys ∧ sameBytes (k.mac bytes) (key.mac bytes) = true := fun _ =>
-    ⟨key, listed, by simp [sameBytes]⟩
-  have dot : ".".toList = ['.'] := rfl
   obtain ⟨long, expiry, rest⟩ := payload_split expires position
-  have big : 8 ≤ (payload expires position).size := by
-    have := long
-    rwa [Array.length_toList] at this
   have split :=
     Base64Url.split_dot _ (Base64Url.encode (key.mac (message scope expires position))).toList
       (Base64Url.encodeList_plain (payload expires position).data.toList)
-  simp only [verify, sign, String.toList_append, dot, List.append_assoc, List.singleton_append]
-  rw [show
-      (Base64Url.encode (payload expires position)).toList =
-        Base64Url.encodeList (payload expires position).data.toList
-      from by simp [Base64Url.encode],
-    split.1, split.2]
-  simp only [String.ofList_toList]
-  rw [show
-      String.ofList (Base64Url.encodeList (payload expires position).data.toList) =
-        Base64Url.encode (payload expires position)
-      from rfl]
-  simp [Base64Url.decode?_encode, big, expiry, rest, same, live]
+  have text :
+    (sign key scope expires position).toList =
+      Base64Url.encodeList (payload expires position).data.toList ++
+        '.' :: (Base64Url.encode (key.mac (message scope expires position))).toList := by
+    simp [sign, Base64Url.encode]
+  have accepted :=
+    verify_of_parts (keys := keys) (scope := scope) (seconds := seconds) (text :=
+      sign key scope expires position) (held := payload expires position) (macBytes :=
+      key.mac (message scope expires position))
+      (by
+        rw [text]; exact split.2)
+      (by
+        rw [text, split.1]
+        exact Base64Url.decode?_encode _)
+      (by
+        rw [String.ofList_toList]; exact Base64Url.decode?_encode _)
+      long
+      (by
+        rw [expiry, rest]
+        exact List.any_eq_true.mpr ⟨key, listed, by simp [sameBytes]⟩)
+      (by
+        rw [expiry]; exact live)
+  rw [accepted, rest]
 
 /-- An accepted cursor is one that `sign` writes for this scope and position under a listed key,
 with an expiry after the time. -/
