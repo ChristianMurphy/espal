@@ -1071,3 +1071,60 @@ info: 'Espal.Jwt.identity_of_authenticate' depends on axioms: [propext, Classica
 -/
 #guard_msgs in
 #print axioms Espal.Jwt.identity_of_authenticate
+
+/--
+info: Espal.PageSize.fromQuery_ok (text : Option String) : ∃ size, Espal.fromQuery text = Except.ok size
+-/
+#guard_msgs in
+#check Espal.PageSize.fromQuery_ok
+
+/--
+info: 'Espal.PageSize.fromQuery_ok' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.PageSize.fromQuery_ok
+
+/--
+info: Espal.PageSize.fromQuery_none : Espal.fromQuery none = Except.ok Espal.PageSize.default
+-/
+#guard_msgs in
+#check Espal.PageSize.fromQuery_none
+
+/--
+info: 'Espal.PageSize.fromQuery_none' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.PageSize.fromQuery_none
+
+/--
+info: @Espal.Page.toReply_link : ∀ {α : Type} [inst : Espal.ToReply (List α)] (items : List α) (next : Espal.Link),
+  (Espal.toReply { items := items, next := some next }).headers =
+    ("link", "<" ++ toString next ++ ">; rel=\"next\"") :: (Espal.toReply items).headers
+-/
+#guard_msgs in
+#check @Espal.Page.toReply_link
+
+/-- info: 'Espal.Page.toReply_link' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Page.toReply_link
+
+/--
+info: @Espal.Page.toReply_last : ∀ {α : Type} [inst : Espal.ToReply (List α)] (items : List α),
+  Espal.toReply { items := items, next := none } = Espal.toReply items
+-/
+#guard_msgs in
+#check @Espal.Page.toReply_last
+
+/-- info: 'Espal.Page.toReply_last' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Page.toReply_last
+
+/--
+info: Espal.Link.toString_plain (link : Espal.Link) (c : Char) : c ∈ link.toString.toList → c ≠ '>' ∧ c ≠ '\x0d' ∧ c ≠ '\n'
+-/
+#guard_msgs in
+#check Espal.Link.toString_plain
+
+/-- info: 'Espal.Link.toString_plain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Link.toString_plain
