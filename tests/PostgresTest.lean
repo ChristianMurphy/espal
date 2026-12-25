@@ -857,8 +857,8 @@ def page :=
   Query.from' (ts := Db) people |>.orderBy (fun p => [p["Id"].asc]) |>.limit 2 |>.offset 1
 
 /-- Fails unless Postgres and lean-linq's evaluator give the same rows for `q`. -/
-def agree {s : Schema} (database : Database) (name : String) (q : Query Db s)
-    (values : ParamEnv Db.params) : IO Unit := do
+def agreeIn {c : Ctx} {s : Schema} (database : Database) (tables : TableEnv c.tables)
+    (name : String) (q : Query c s) (values : ParamEnv c.params) : IO Unit := do
   let prepared ←
     match Query.prepare? q with
     | .ok prepared =>
@@ -866,7 +866,7 @@ def agree {s : Schema} (database : Database) (name : String) (q : Query Db s)
     | .error error =>
       throw (IO.userError s!"{name} should prepare, got {repr error}")
   let expected ←
-    match q.run (.cons rows .nil) values with
+    match q.run tables values with
     | .ok expected =>
       pure expected
     | .error _ =>
@@ -878,6 +878,50 @@ def agree {s : Schema} (database : Database) (name : String) (q : Query Db s)
     check s!"{name} should give some row, or it compares nothing" !expected.isEmpty
   | .error error =>
     throw (IO.userError s!"{name} should run, got {repr error}")
+
+/-- `agreeIn` for the people table. -/
+def agree {s : Schema} (database : Database) (name : String) (q : Query Db s)
+    (values : ParamEnv Db.params) : IO Unit :=
+  agreeIn database (.cons rows .nil) name q values
+
+abbrev Scores : Schema :=
+  [("Id", .int), ("Price", .decimal), ("Score", .double), ("Active", .bool)]
+
+abbrev ScoreDb : Ctx :=
+  { tables := [("espal_test_scores", Scores)],
+    params := [("price", .decimal), ("score", .double), ("active", .bool)] }
+
+def scores : Table "espal_test_scores" Scores :=
+  ⟨⟩
+
+/-- The rows of the scores table. A decimal counts thousandths. -/
+def scoreRows : List (Values Scores) :=
+  [.cons 1 (.cons 1500 (.cons 0.5 (.cons true .nil))),
+    .cons 2 (.cons (-250) (.cons 2.25 (.cons false .nil))),
+    .cons 3 (.cons 1234567 (.cons (-8.0) (.cons true .nil)))]
+
+def byPrice :=
+  query! ScoreDb{
+    from r in scores
+    where r["Price"] >. SqlExpr.param "price"
+    orderBy r["Id"].asc
+    select ![r["Id"].as "Id", r["Price"].as "Price"]}
+
+def byScore :=
+  query! ScoreDb{
+    from r in scores
+    where r["Score"] <. SqlExpr.param "score"
+    where r["Score"] >. SqlExpr.dbl (-100.5)
+    orderBy r["Id"].asc
+    select ![r["Id"].as "Id", r["Score"].as "Score"]}
+
+def byActive :=
+  query! ScoreDb{
+    from r in scores
+    where r["Active"] ==. SqlExpr.param "active"
+    where r["Price"] <. SqlExpr.dec "2000.5"
+    orderBy r["Id"].asc
+    select ![r["Id"].as "Id", r["Active"].as "Active"]}
 
 def checks (database : Database) : IO Unit := do
   let run (s : Statement) : IO Rows := Async.block (database.write s)
@@ -926,6 +970,25 @@ def checks (database : Database) : IO Unit := do
   agree database "an int parameter on a nullable column and an int literal" adults
       (env 0 "" start none 19)
   agree database "a limit and an offset" page (env 0 "" start none 0)
+  discard <| run ⟨"drop table if exists espal_test_scores", #[]⟩
+  discard <|
+      run
+        ⟨"create table espal_test_scores (\"Id\" int4 primary key, \"Price\" numeric(12,3) not null, \"Score\" float8 not null, \"Active\" bool not null)",
+          #[]⟩
+  for row in
+    [#["1", "1.500", "0.5", "t"], #["2", "-0.250", "2.25", "f"], #["3", "1234.567", "-8", "t"]] do
+    discard <| run ⟨"insert into espal_test_scores values ($1, $2, $3, $4)", row⟩
+  let scoreTables : TableEnv ScoreDb.tables := .cons scoreRows .nil
+  agreeIn database scoreTables "a decimal parameter" byPrice (.cons 0 (.cons 0.0 (.cons true .nil)))
+  agreeIn database scoreTables "a negative decimal parameter" byPrice
+      (.cons (-1000) (.cons 0.0 (.cons true .nil)))
+  agreeIn database scoreTables "a double parameter and a double literal" byScore
+      (.cons 0 (.cons 2.5 (.cons true .nil)))
+  agreeIn database scoreTables "a bool parameter and a decimal literal" byActive
+      (.cons 0 (.cons 0.0 (.cons true .nil)))
+  agreeIn database scoreTables "a false bool parameter" byActive
+      (.cons 0 (.cons 0.0 (.cons false .nil)))
+  discard <| run ⟨"drop table espal_test_scores", #[]⟩
   discard <| run ⟨"drop table espal_test_people", #[]⟩
 
 end Prepared

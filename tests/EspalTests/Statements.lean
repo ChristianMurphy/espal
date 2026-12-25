@@ -1217,3 +1217,28 @@ info: 'Espal.Query.prepare?_prepared' depends on axioms: [propext, Classical.cho
 -/
 #guard_msgs in
 #print axioms Espal.Query.prepare?_prepared
+
+/--
+info: @Espal.paramText?_isSome : ∀ {params : List (String × LeanLinq.SqlType)} (env : LeanLinq.ParamEnv params)
+  (name : String), Espal.boundIn params name = true → (Espal.paramText? env name).isSome = true
+-/
+#guard_msgs in
+#check @Espal.paramText?_isSome
+
+/-- info: 'Espal.paramText?_isSome' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.paramText?_isSome
+
+/--
+info: @Espal.Prepared.slot_filled : ∀ {params : List (String × LeanLinq.SqlType)} {s : LeanLinq.Schema}
+  (p : Espal.Prepared params s) (env : LeanLinq.ParamEnv params) (name : String),
+  Espal.Slot.named name ∈ p.slots → (Espal.paramText? env name).isSome = true
+-/
+#guard_msgs in
+#check @Espal.Prepared.slot_filled
+
+/--
+info: 'Espal.Prepared.slot_filled' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in
+#print axioms Espal.Prepared.slot_filled

@@ -22,13 +22,21 @@ while the program builds that `q` can be prepared.
 `Prepared.statement_sql` shows that two environments give the same SQL text. A request value that
 arrives as a named parameter can't reach the text.
 
-A literal in the query, such as `18`, also becomes a slot, and its text is fixed with the SQL.
-No theorem here says that lean-linq's compiler keeps a literal out of the text.
+A literal value in an expression, such as `18`, also becomes a slot, and its text is fixed with
+the SQL. No theorem here says that lean-linq's compiler keeps a literal out of the text. The
+compiler writes a limit, an offset and an interval's amount into the text as digits.
+
+`Prepared.statement_sql` holds for any `Prepared`, including one built by hand. The constructor
+stays public because `prepare%` has Lean's kernel unfold `Query.prepare?` in the module that uses
+it. So the theorem says that `Prepared.statement` puts no value into the text. It doesn't say where
+the text came from.
 
 What `prepare?` refuses:
 
 - a query that lean-linq's compiler refuses;
-- a nullable parameter, since a `Statement` can't carry a SQL `NULL` yet.
+- a query that uses a nullable parameter, since a `Statement` can't carry a SQL `NULL` yet;
+- a query that uses a parameter whose name is no plain identifier, or is one of the names
+  `p0`, `p1` and so on that lean-linq gives to literals.
 
 Each placeholder carries a cast, as in `$1::int4`, taken from the parameter's declared type.
 Postgres then never has to infer a parameter's type.
@@ -52,8 +60,13 @@ inductive Slot where
 inductive PrepareError where
   /-- lean-linq's compiler refused the query. -/
   | compile (detail : String)
-  /-- The parameter `name` is nullable. -/
+  /-- The query uses the parameter `name`, which is nullable. -/
   | nullable (name : String)
+  /-- The query uses the parameter `name`. That name is no plain identifier, or it is one that
+  lean-linq gives to literals. -/
+  | name (name : String)
+  /-- Two compiled parameters share the placeholder `placeholder`. -/
+  | clash (placeholder : String)
   /-- The compiled SQL names `placeholder`, which is no literal and no declared parameter. -/
   | unknown (placeholder : String)
   deriving Repr, BEq, DecidableEq
@@ -81,11 +94,28 @@ def literal? : SqlValue → Option (String × String)
   | .guid g => some (g, pgType .guid)
   | .null => none
 
+/-- Whether `name` is a parameter that `params` declares as never null. The first parameter of
+that name decides, since a `ParamEnv` is read the same way. -/
+def boundIn (params : List (String × SqlType)) (name : String) : Bool :=
+  match params.find? (·.1 == name) with
+  | some (_, type) => !type.nullable
+  | none => false
+
 /-- Whether every named slot is a parameter that `params` declares as never null. -/
 def Slot.allBound (params : List (String × SqlType)) (slots : List Slot) : Bool :=
   slots.all fun
     | .literal _ => true
-    | .named name => params.any fun param => param.1 == name && !param.2.nullable
+    | .named name => boundIn params name
+
+/-- Whether `name` is a letter or `_`, followed by letters, digits and `_`, and is none of the
+names that lean-linq gives to literals. The placeholder scan relies on that shape. A name that
+starts with `:` would read as a cast. -/
+def plainName (name : String) : Bool :=
+  match name.toList with
+  | [] => false
+  | first :: rest =>
+    (first.isAlpha || first == '_') && rest.all (fun c => c.isAlphanum || c == '_') &&
+      !name.isReservedParamName
 
 /-- A query compiled for Postgres. `sql` holds a numbered placeholder for each slot, in order. -/
 structure Prepared (params : List (String × SqlType)) (s : Schema) where
@@ -107,14 +137,24 @@ def slotOf (params : List (String × SqlType)) (entry : String × SqlValue) :
   | some (text, type) => .ok (.literal text, type)
   | none =>
     let name := String.ofList (entry.1.toList.drop 1)
-    match params.find? (·.1 == name) with
-    | some (_, type) => .ok (.named name, pgType type.ty)
-    | none => .error (.unknown entry.1)
+    if !plainName name then .error (.name name)
+    else
+      match params.find? (·.1 == name) with
+      | some (_, type) =>
+        if type.nullable then .error (.nullable name) else .ok (.named name, pgType type.ty)
+      | none => .error (.unknown entry.1)
+
+/-- The first text in `names` that occurs again later. -/
+def repeated? : List String → Option String
+  | [] => none
+  | name :: rest => if rest.contains name then some name else repeated? rest
 
 /-- The slots of `compiled`, and the SQL text with numbered placeholders. -/
 def wire (params : List (String × SqlType)) (compiled : CompiledSql) :
     Except PrepareError (String × List Slot) := do
   let slots ← compiled.params.toList.mapM (slotOf params)
+  if let some placeholder := repeated? (compiled.params.toList.map (·.1)) then
+    throw (.clash placeholder)
   let entries :=
     (compiled.params.toList.zip slots).zipIdx.map fun ((entry, _, type), index) =>
       (entry.1, "$" ++ Text.nat (index + 1) ++ "::" ++ type)
@@ -122,12 +162,9 @@ def wire (params : List (String × SqlType)) (compiled : CompiledSql) :
 
 /-- The SQL text and the slots for `q`, before the check that makes them a `Prepared`. -/
 def Query.wire? {c : Ctx} {s : Schema} (q : Query c s) : Except PrepareError (String × List Slot) :=
-  match c.params.find? (·.2.nullable) with
-  | some (name, _) => .error (.nullable name)
-  | none =>
-    match q.toSqlChecked .postgres with
-    | .error refusal => .error (.compile (toString refusal))
-    | .ok compiled => wire c.params compiled
+  match q.toSqlChecked .postgres with
+  | .error refusal => .error (.compile (toString refusal))
+  | .ok compiled => wire c.params compiled
 
 /-- `q` compiled for Postgres. It takes no parameter value. -/
 def Query.prepare? {c : Ctx} {s : Schema} (q : Query c s) :
@@ -165,7 +202,23 @@ def paramText? {params : List (String × SqlType)} (env : ParamEnv params) (name
     Option String :=
   (env.toCells.find? (·.1 == name)).bind fun (_, ⟨type, cell⟩) => cell.map (Driver.cellText type)
 
-/-- The text that fills `slot`. A named slot of a `Prepared` is always in `env`, by `bound`. -/
+/-- A parameter that `params` declares as never null has a text in every `env`. -/
+theorem paramText?_isSome {params : List (String × SqlType)} (env : ParamEnv params) (name : String)
+    (bound : boundIn params name = true) : (paramText? env name).isSome = true := by
+  induction env with
+  | nil => simp [boundIn] at bound
+  | @cons n c ps value rest ih =>
+    unfold paramText? ParamEnv.toCells
+    unfold boundIn at bound
+    by_cases same : n == name
+    · obtain ⟨prim, nullable⟩ := c
+      simp only [List.find?_cons, same] at bound ⊢
+      cases nullable <;> simp_all [SqlType.toNullable]
+    · simp only [List.find?_cons, same] at bound ⊢
+      exact ih bound
+
+/-- The text that fills `slot`. A named slot of a `Prepared` always has a text in `env`, by
+`Prepared.slot_filled`, so the empty default is never sent. -/
 def Slot.text {params : List (String × SqlType)} (env : ParamEnv params) : Slot → String
   | .literal text => text
   | .named name => (paramText? env name).getD ""
@@ -174,6 +227,14 @@ def Slot.text {params : List (String × SqlType)} (env : ParamEnv params) : Slot
 def Prepared.statement {params : List (String × SqlType)} {s : Schema} (p : Prepared params s)
     (env : ParamEnv params) : Statement :=
   { sql := p.sql, params := (p.slots.map (Slot.text env)).toArray }
+
+/-- Every named slot of a prepared query has a text in every `env`. -/
+theorem Prepared.slot_filled {params : List (String × SqlType)} {s : Schema} (p : Prepared params s)
+    (env : ParamEnv params) (name : String) (listed : Slot.named name ∈ p.slots) :
+    (paramText? env name).isSome = true := by
+  have bound := p.bound
+  simp only [Slot.allBound, List.all_eq_true] at bound
+  exact paramText?_isSome env name (bound _ listed)
 
 /-- Two requests send the same SQL text, whatever values their parameters hold. -/
 theorem Prepared.statement_sql {params : List (String × SqlType)} {s : Schema}

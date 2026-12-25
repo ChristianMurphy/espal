@@ -28,8 +28,9 @@ namespace Espal.Wire
 def bytes (text : String) : List Nat :=
   text.toUTF8.data.toList.map (·.toNat)
 
-/-- The characters that UTF-8 `bytes` spell. A byte that starts no sequence is dropped, which
-never happens for the bytes of a `String`. -/
+/-- The characters that UTF-8 `bytes` spell. For the bytes of a `String` it gives the string's
+characters back. For bytes that are no UTF-8 it gives some characters and no error, so it is only
+for bytes that came from `bytes`. -/
 def chars : List Nat → List Char
   | [] => []
   | [a] => if a < 128 then [Char.ofNat a] else []

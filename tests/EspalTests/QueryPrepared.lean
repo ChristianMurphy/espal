@@ -23,6 +23,9 @@ abbrev Db : Ctx :=
 abbrev Row : Schema :=
   [("Id", .int), ("Name", .string), ("Age", .null .int)]
 
+abbrev Plain : Ctx :=
+  { tables := [("Users", Users)] }
+
 def users : Table "Users" Users :=
   ⟨⟩
 
@@ -109,15 +112,16 @@ def literalsQuery :=
 
 #guard literal? .null == none
 
-/-! A nullable parameter is refused, when the program builds and when it runs. -/
+/-! A query that uses a nullable parameter is refused, when the program builds and when it runs. -/
 
 abbrev Nullable : Ctx :=
-  { tables := [("Users", Users)], params := [("age", .null .int)] }
+  { tables := [("Users", Users)], params := [("age", .null .int), ("org", .int)] }
 
 def nullableQuery :=
-  Query.from' (ts := Nullable) users
-
-#guard (Query.prepare? nullableQuery).toOption.isNone
+  query! Nullable{
+    from u in users
+    where u["Age"] ==. SqlExpr.param "age"
+    select ![u["Id"].as "Id"]}
 
 #guard
   match Query.prepare? nullableQuery with
@@ -125,19 +129,96 @@ def nullableQuery :=
   | _ => false
 
 /--
-error: this query can't be prepared for Postgres.
+error: `Query.prepare?` refuses this query, so it can't be prepared for Postgres.
 `#eval Espal.Query.prepare? q` shows why. A nullable parameter is one cause.
 -/
 #guard_msgs in
 example :=
   prepare% nullableQuery
 
+-- A nullable parameter that the query never uses doesn't stop it.
+def besideNullableQuery :=
+  query! Nullable{
+    from u in users
+    where u["Org"] ==. SqlExpr.param "org"
+    select ![u["Id"].as "Id"]}
+
+#guard (prepare% besideNullableQuery).slots == [.named "org"]
+
+#guard ((prepare% besideNullableQuery).statement (.cons none (.cons 7 .nil))).params == #["7"]
+
+/-! A parameter's name has to be a plain identifier that lean-linq gives to no literal. -/
+
+#guard ["org", "_x", "a1", "p", "px1", "P1"].all plainName
+
+#guard ["", ":x", "1a", "a b", "a'b", "a\"", "a:b", "é", "p0", "p12"].all (!plainName ·)
+
+abbrev Odd : Ctx :=
+  { tables := [("Users", Users)], params := [(":x", .int), ("p1", .int)] }
+
+-- A name that starts with `:` would read as a cast in the text.
+def colonQuery :=
+  query! Odd{
+    from u in users
+    where u["Id"] ==. SqlExpr.param ":x"
+    select ![u["Id"].as "Id"]}
+
+#guard
+  match Query.prepare? colonQuery with
+  | .error (.name ":x") => true
+  | _ => false
+
+-- lean-linq's `SqlExpr.param` refuses the name `p1`, and its constructor doesn't. A literal
+-- would then share the placeholder `:p1` and take the request's value.
+def reservedQuery :=
+  Query.from' (ts := Odd) users |>.where'
+        (fun u => u["Id"] ==. SqlExprP.widen (SqlExprP.paramE "p1")) |>.where'
+      (fun u => u["Id"] >. 18) |>.where'
+    fun u => u["Id"] <. 99
+
+#guard
+  match Query.prepare? reservedQuery with
+  | .error (.name "p1") => true
+  | _ => false
+
+-- Two compiled parameters with one placeholder are refused, whatever their names.
+#guard
+  match wire [("a", .int)] { sql := ":a :a", params := #[(":a", .null), (":a", .int 1)] } with
+  | .error (.clash ":a") => true
+  | _ => false
+
+#guard repeated? ["a", "b", "a"] == some "a"
+
+#guard repeated? ["a", "b", "c"] == none
+
+-- A placeholder that is no literal and no declared parameter is refused.
+#guard
+  match wire [("a", .int)] { sql := ":b", params := #[(":b", .null)] } with
+  | .error (.unknown ":b") => true
+  | _ => false
+
+/-! The first parameter of a name decides whether a slot is bound, as it decides the value. -/
+
+#guard boundIn [("x", .int), ("x", .null .int)] "x"
+
+#guard !boundIn [("x", .null .int), ("x", .int)] "x"
+
+#guard !boundIn [("x", .int)] "y"
+
+/-! A limit and an offset are numbers in the text, with no slot. -/
+
+#guard (prepare% (Query.from' (ts := Plain) users |>.limit 2 |>.offset 1)).slots == []
+
+#guard
+  (prepare% (Query.from' (ts := Plain) users |>.limit 2 |>.offset 1)).sql.endsWith
+    "LIMIT 2 OFFSET 1"
+
 -- A query that holds a variable can't be prepared while the program builds.
 /--
-error: this query can't be prepared for Postgres.
-`#eval Espal.Query.prepare? q` shows why. A nullable parameter is one cause.
+error: Lean's kernel couldn't run `Query.prepare?` on this query while the program builds.
+The query has to be a closed term, so it can't use a variable.
 -/
-#guard_msgs in
+#guard_msgs (substring := true) in
 example (name : String) :=
   prepare% (Query.from' (ts := Db) users |>.where' fun u => u["Name"] ==. SqlExpr.str name)
 
@@ -190,9 +271,6 @@ def run (answer : Answer) : Except QueryError (List (Values Row)) × List Statem
 #guard ((usersInOrg (after := "m") (org := 7)).eval { clock := 0 }).2.written == []
 
 -- A query with no parameter is a value, not a function.
-abbrev Plain : Ctx :=
-  { tables := [("Users", Users)] }
-
 def everyoneQuery :=
   Query.from' (ts := Plain) users
 
@@ -200,5 +278,33 @@ def everyone :=
   prepared% everyoneQuery
 
 #guard (Eff.eval everyone { clock := 0 }).2.sent.length == 1
+
+/-! `prepared%` keeps the query's names apart from its arguments' names. -/
+
+-- The query's own name is also a parameter's name.
+def org :=
+  query! Db{
+    from u in users
+    where u["Org"] ==. SqlExpr.param "org"
+    select ![u["Id"].as "Id"]}
+
+def runOrg :=
+  prepared% org
+
+#guard ((runOrg (org := 7) (after := "")).eval { clock := 0 }).2.sent.map (·.params) == [#["7"]]
+
+namespace Shadow
+
+/-- A local `Int`, which an argument's type must not pick up. -/
+def Int :=
+  String
+
+def runShadow :=
+  prepared% inOrgQuery
+
+example :=
+  runShadow (org := (7 : _root_.Int)) (after := "m")
+
+end Shadow
 
 end QueryPreparedTests

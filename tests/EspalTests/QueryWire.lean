@@ -71,4 +71,22 @@ meta def both (sql : String) (entries : List (String × String)) (expected : Str
   ["", "a", "é", "✓", "😀", "aé✓😀z", "😀😀", "é✓"].all fun text =>
     String.ofList (Wire.chars (Wire.bytes text)) == text
 
+/-- Whether `Wire.chars` gives back the characters of `text` from its bytes. -/
+def readsBack (text : String) : Bool :=
+  Wire.chars (Wire.bytes text) == text.toList
+
+/-- The code points next to each change in UTF-8 length and next to the surrogates. -/
+def edges : List Nat :=
+  [0, 1, 0x7f, 0x80, 0x7ff, 0x800, 0xd7ff, 0xe000, 0xffff, 0x10000, 0x10ffff]
+
+#guard edges.all fun code => readsBack (String.singleton (Char.ofNat code))
+
+-- Every pair of edges, so each length follows each other length.
+#guard
+  edges.all fun first =>
+    edges.all fun second => readsBack (String.ofList [Char.ofNat first, Char.ofNat second])
+
+-- Every 61st code point, about 18,000 of them, in one text.
+#guard readsBack (String.ofList ((List.range 18263).map fun index => Char.ofNat (index * 61)))
+
 end QueryWireTests
