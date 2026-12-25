@@ -70,11 +70,17 @@ structure Pool where
   timeoutMs : UInt32
   /-- The most SQL texts each session prepares. -/
   maxPrepared : Nat
+  /-- Whether `Pool.close` ran. A closed pool connects no more. -/
+  closed : IO.Ref Bool
 
-/-- The connection in `slot`, replaced first if it was lost. Other handlers wait meanwhile. -/
+/-- The connection in `slot`, replaced first if it was lost. Other handlers wait meanwhile. A
+closed pool gives an error, so a request that outlives `Pool.close` starts no new task. -/
 def Pool.connection (pool : Pool) (slot : Slot) (readOnly : Bool) : IO Connection := do
   let found ←
     slot.atomically do
+        -- Read under the slot's lock, which `Pool.close` takes after it sets the flag.
+        if ← pool.closed.get then
+          return Except.error (IO.userError "the pool is closed")
         if let some connection := (← get) then
           if ← connection.usable then
             return Except.ok connection
@@ -116,7 +122,7 @@ def Pool.connect (conninfo : Secret String) (size : Nat := 4) (timeoutMs : UInt3
     (Array.range (max size 1)).mapM fun _ => do
       Std.Mutex.new (some (← Connection.connect conninfo.reveal readOnly timeoutMs maxPrepared))
   return { conninfo, readers := ← fill true, writers := ← fill false, turn := ← IO.mkRef 0,
-           timeoutMs, maxPrepared }
+           timeoutMs, maxPrepared, closed := ← IO.mkRef false }
 
 /-- Runs `ss` for `tenant` in one transaction on the next connection of `slots`. The tenant's
 setting goes first, and its own row is left out of the answer. -/
@@ -141,8 +147,10 @@ def Pool.database (pool : Pool) (tenant : Option Tenant := none) : Database :=
       atomically := pool.runFor pool.writers false tenant }
 
 /-- Closes every connection and waits for their tasks to end. A program calls it before it ends,
-since each connection has a task that would otherwise keep the process alive. -/
+since each connection has a task that would otherwise keep the process alive. A statement sent
+after it fails. -/
 def Pool.close (pool : Pool) : IO Unit := do
+  pool.closed.set true
   for slot in pool.readers ++ pool.writers do
     let held ←
       slot.atomically do

@@ -135,7 +135,7 @@ def request (database : Database) (method : Std.Http.Method) (path : List String
       return none
 
 /-- Every check, against the pool's database. -/
-def checks (pool : Pool) : IO Unit := do
+def checks (pool : Pool) (server : String) : IO Unit := do
   let database := pool.database
   let run (s : Statement) : IO Rows := Async.block (database.write s)
   let read (s : Statement) : IO Rows := Async.block (database.read s)
@@ -773,6 +773,67 @@ def checks (pool : Pool) : IO Unit := do
   check s!"an insert that lists tags should get 400, got {repr tags}" ((tags.map (·.1)) == some 400)
   let rows ← read ⟨"select count(*) from espal_test_versions", #[]⟩
   check s!"two rows should exist, got {repr rows}" (rows == #[#[some "2"]])
+  -- Postgres text can't hold a NUL byte, and a C string would end at it. So the statement is
+  -- refused before it is sent, whether the byte is in a parameter or in the text.
+  let nulError : DbError := .other "22021" "a statement's text or parameter holds a NUL byte"
+  let nul ← Async.block (database.statement ⟨"select $1::text", #["admin\x00x"]⟩)
+  check s!"a parameter with a NUL byte should be refused, got {repr nul}" (nul == .error nulError)
+  let nul ← Async.block (database.query ⟨"select 'a\x00b'", #[]⟩)
+  check s!"a text with a NUL byte should be refused, got {repr nul}" (nul == .error nulError)
+  let nul ← Async.block (database.atomically [⟨"select 1", #[]⟩, ⟨"select $1::text", #["\x00"]⟩])
+  check s!"a batch with a NUL byte should be refused, got {repr nul}" (nul == .error nulError)
+  let some hidden := Tenant.ofString? "acme\x00evil"
+    | throw (IO.userError "the tenant id should be read")
+  let nul ← Async.block ((pool.database (tenant := hidden)).query ⟨"select 1", #[]⟩)
+  check s!"a tenant with a NUL byte should be refused, got {repr nul}" (nul == .error nulError)
+  -- The binding refuses the byte too, for a caller that skips the check above.
+  let raw ← Raw.connect server false 0
+  let sent ← (raw.send "select $1::text" "" false #["a\x00b"]).toBaseIO
+  check "the binding should refuse a parameter with a NUL byte" (sent matches .error _)
+  let sent ← (raw.sendBatch #["select '\x00'"] #[#[]]).toBaseIO
+  check "the binding should refuse a batch text with a NUL byte" (sent matches .error _)
+  raw.close
+  -- A statement with too many parameters is refused alone. A statement of another request
+  -- that waits on the same connections still gets its own rows.
+  let slow ← (Async.block (database.statement ⟨"select pg_sleep(0.3), 'mine'", #[]⟩)).asTask
+  let wide ← Async.block (database.statement ⟨"select 1", Array.replicate 65536 "x"⟩)
+  check s!"65536 parameters should be refused, got {repr wide}"
+      (wide == .error (.other "54000" "a statement takes at most 65535 parameters"))
+  let wide ← Async.block (database.atomically [⟨"select 1", Array.replicate 65536 "x"⟩])
+  check s!"65536 parameters in a batch should be refused, got {repr wide}"
+      (wide == .error (.other "54000" "a statement takes at most 65535 parameters"))
+  for _ in [0:8] do
+    let rows ← run ⟨"select 'next'", #[]⟩
+    check s!"a statement after a refused one should get its own rows, got {repr rows}"
+        (rows == #[#[some "next"]])
+  match ← IO.wait slow with
+  | .ok (.ok rows) =>
+    check s!"the waiting statement should get its own rows, got {repr rows}"
+        (rows == #[#[some "", some "mine"]])
+  | other =>
+    throw
+        (IO.userError
+          s!"the waiting statement should be answered, got {repr (other.toOption.map (·.toOption))}")
+  -- An empty statement answers with no rows, and the connection goes on.
+  for text in ["", "  ", "-- only a comment"] do
+    let empty ← Async.block (database.statement ⟨text, #[]⟩)
+    check s!"the empty statement {repr text} should give no rows, got {repr empty}"
+        (empty == .ok #[])
+    let empty ← Async.block (database.query ⟨text, #[]⟩)
+    check s!"the empty query {repr text} should give no rows, got {repr empty}" (empty == .ok #[])
+  for _ in [0:8] do
+    let rows ← run ⟨"select 'after empty'", #[]⟩
+    check s!"a statement after an empty one should be answered, got {repr rows}"
+        (rows == #[#[some "after empty"]])
+  -- A COPY has results this client doesn't read. Its connection closes with a message, and the
+  -- pool replaces it, so later statements are answered.
+  let copied ← failure? (database.statement ⟨"copy (select 1) to stdout", #[]⟩)
+  check s!"a COPY should fail with a message, got {repr copied}"
+      (copied.any fun message => mentions message "doesn't read")
+  for _ in [0:8] do
+    let rows ← run ⟨"select 'after copy'", #[]⟩
+    check s!"a statement after a COPY should be answered, got {repr rows}"
+        (rows == #[#[some "after copy"]])
   discard <| run ⟨"drop table espal_test_versions", #[]⟩
   discard <| run ⟨"drop table espal_idempotency_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_orders", #[]⟩
@@ -784,9 +845,19 @@ public def main : IO UInt32 := do
     IO.getEnv
         "ESPAL_TEST_DATABASE" | throw (IO.userError "set ESPAL_TEST_DATABASE to a libpq connection string")
   let pool ← Pool.connect (.wrap conninfo) (size := 2)
-  let outcome ← (checks pool).toBaseIO
+  let outcome ← (checks pool conninfo).toBaseIO
   -- The pool is closed on a failure too, since its tasks would keep the process alive.
   pool.close
+  -- A closed pool connects no more, so a request that outlives it starts no new task.
+  let late ← (Async.block (pool.database.query ⟨"select 1", #[]⟩)).toBaseIO
+  let closed :=
+    match late with
+    | .error error => mentions (toString error) "the pool is closed"
+    | .ok _ => false
+  unless closed do
+    IO.eprintln "postgres-test failed: a statement after Pool.close should fail"
+    -- The session that the statement opened has a task that would keep the process alive.
+    IO.Process.exit 1
   match outcome with
   | .ok () =>
     IO.println "postgres-test: every check passed"

@@ -138,6 +138,14 @@ static lean_obj_res pq_flush(pq_t *pq, int ok) {
 }
 
 
+// Whether a Lean string holds a NUL byte. libpq reads a C string, which would end at it, so the
+// server would get a shorter text than the one Lean checked.
+static int has_nul(b_lean_obj_arg s) {
+  return strlen(lean_string_cstr(s)) != lean_string_size(s) - 1;
+}
+
+static const char *const nul_message = "a statement's text or parameter holds a NUL byte";
+
 // Sends one statement with text parameters, followed by a sync, and flushes it. With an empty
 // `name` the server parses the text for this one use. With a name it runs the prepared statement
 // of that name, and `prepare` says to prepare it from the text first, in the same batch.
@@ -148,6 +156,9 @@ LEAN_EXPORT lean_obj_res espal_pq_send(b_lean_obj_arg obj, b_lean_obj_arg sql, b
   const char *stmt = lean_string_cstr(name);
   size_t n = lean_array_size(params);
   if (n > 65535) return io_error("a statement takes at most 65535 parameters");
+  if (has_nul(sql) || has_nul(name)) return io_error(nul_message);
+  for (size_t i = 0; i < n; i++)
+    if (has_nul(lean_array_get_core(params, i))) return io_error(nul_message);
   const char **values = NULL;
   if (n > 0) {
     values = (const char **)malloc(n * sizeof(char *));
@@ -183,8 +194,12 @@ LEAN_EXPORT lean_obj_res espal_pq_send_batch(b_lean_obj_arg obj, b_lean_obj_arg 
     return io_error("a batch needs a statement, and parameters for each");
   size_t most = 0;
   for (size_t i = 0; i < count; i++) {
-    size_t n = lean_array_size(lean_array_get_core(paramss, i));
+    b_lean_obj_arg params = lean_array_get_core(paramss, i);
+    size_t n = lean_array_size(params);
     if (n > 65535) return io_error("a statement takes at most 65535 parameters");
+    if (has_nul(lean_array_get_core(sqls, i))) return io_error(nul_message);
+    for (size_t j = 0; j < n; j++)
+      if (has_nul(lean_array_get_core(params, j))) return io_error(nul_message);
     if (n > most) most = n;
   }
   const char **values = NULL;
@@ -293,7 +308,8 @@ LEAN_EXPORT lean_obj_res espal_pq_next(b_lean_obj_arg obj) {
         if (answer == NULL) return io_error("the server sent no result for a statement");
         return lean_io_result_mk_ok(answer);
       }
-      if (st == PGRES_TUPLES_OK || st == PGRES_COMMAND_OK) {
+      // An empty statement, such as a lone comment, answers with no rows.
+      if (st == PGRES_TUPLES_OK || st == PGRES_COMMAND_OK || st == PGRES_EMPTY_QUERY) {
         if (!refused) {
           if (answer == NULL) {
             answer = lean_alloc_ctor(1, 1, 0);
@@ -311,7 +327,11 @@ LEAN_EXPORT lean_obj_res espal_pq_next(b_lean_obj_arg obj) {
           refused = 1;
         }
       } else {
-        lean_obj_res e = io_error(PQresultErrorMessage(r));
+        // A lost connection, or a result this client doesn't read, such as the start of a COPY.
+        // The results that follow can't be matched to statements, so the caller closes.
+        const char *message = PQresultErrorMessage(r);
+        lean_obj_res e = io_error(message && message[0] ? message
+                                      : "the server sent a result this client doesn't read");
         PQclear(r);
         pthread_mutex_unlock(&pq->mu);
         if (answer) lean_dec(answer);
