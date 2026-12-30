@@ -4,6 +4,15 @@ description = "Espal's query layer, statement budgets, evaluator and SQL dialect
 license = "Apache-2.0"
 defaultTargets = ["EspalQuery"]
 
+[[require]]
+name = "espal-core"
+path = "../espal-core"
+
+[[require]]
+name = "lean-linq"
+git = "https://github.com/ChristianMurphy/lean-linq"
+rev = "133c623f4b2c2a595c85fdffc38714058f538538"
+
 [[lean_lib]]
 name = "EspalQuery"
 leanOptions = { autoImplicit = false, linter.missingDocs = true }

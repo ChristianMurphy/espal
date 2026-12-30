@@ -779,12 +779,230 @@ def checks (pool : Pool) : IO Unit := do
   discard <| run ⟨"drop table espal_test_keys", #[]⟩
   discard <| run ⟨"drop table espal_test_items", #[]⟩
 
+/-! ## Prepared queries against the evaluator -/
+
+namespace Prepared
+
+open LeanLinq
+
+abbrev People : Schema :=
+  [("Id", .int), ("Name", .string), ("Org", .long), ("Active", .bool), ("Age", .null .int),
+    ("Joined", .dateTime), ("Ref", .guid)]
+
+abbrev Db : Ctx :=
+  { tables := [("espal_test_people", People)],
+    params :=
+      [("org", .long), ("name", .string), ("since", .dateTime), ("ref", .guid), ("min", .int)] }
+
+def people : Table "espal_test_people" People :=
+  ⟨⟩
+
+/-- One row of `People`. -/
+def person (id : Int) (name : String) (org : Int) (active : Bool) (age : Option Int)
+    (joined ref : String) : Values People :=
+  .cons id (.cons name (.cons org (.cons active (.cons age (.cons joined (.cons ref .nil))))))
+
+/-- The rows in the table. One name looks like SQL, one holds text outside ASCII, and one org is
+past 32 bits. -/
+def rows : List (Values People) :=
+  [person 1 "Ada" 7 true (some 36) "2026-01-05 09:00:00" "00000000-0000-0000-0000-000000000001",
+    person 2 "Bo" 7 false none "2026-02-01 00:00:00" "00000000-0000-0000-0000-000000000002",
+    person 3 "it's" 9000000000 true (some 18) "2025-12-31 23:59:59"
+      "00000000-0000-0000-0000-000000000003",
+    person 4 "'; drop table espal_test_people; --" 7 true (some 19) "2026-03-01 12:30:00"
+      "00000000-0000-0000-0000-000000000004",
+    person 5 "ünïcödé ✓" 8 true (some 70) "2026-01-05 09:00:01"
+      "00000000-0000-0000-0000-000000000005"]
+
+/-- The values of the five parameters. -/
+def env (org : Int) (name since ref : String) (min : Int) : ParamEnv Db.params :=
+  .cons org (.cons name (.cons since (.cons ref (.cons min .nil))))
+
+def byOrg :=
+  query! Db{
+    from p in people
+    where p["Org"] ==. SqlExpr.param "org"
+    orderBy p["Id"].asc
+    select ![p["Id"].as "Id", p["Name"].as "Name", p["Age"].as "Age"]}
+
+def byName :=
+  query! Db{
+    from p in people
+    where p["Name"] ==. SqlExpr.param "name"
+    select ![p["Id"].as "Id", p["Org"].as "Org"]}
+
+def since :=
+  query! Db{
+    from p in people
+    where p["Joined"] >. SqlExpr.param "since"
+    where p["Active"] ==. true
+    orderBy p["Id"].asc
+    select ![p["Id"].as "Id", p["Joined"].as "Joined", p["Active"].as "Active"]}
+
+def byRef :=
+  query! Db{
+    from p in people
+    where p["Ref"] ==. SqlExpr.param "ref"
+    select ![p["Name"].as "Name", p["Ref"].as "Ref"]}
+
+def adults :=
+  query! Db{
+    from p in people
+    where p["Age"] >=. SqlExpr.param "min"
+    where p["Age"] <. 70
+    -- By a number, since a server orders text by its collation and the evaluator by code point.
+    orderBy p["Age"].desc
+    select ![p["Name"].as "Name", p["Age"].as "Age"]}
+
+def page :=
+  Query.from' (ts := Db) people |>.orderBy (fun p => [p["Id"].asc]) |>.limit 2 |>.offset 1
+
+/-- Fails unless Postgres and lean-linq's evaluator give the same rows for `q`. -/
+def agreeIn {c : Ctx} {s : Schema} (database : Database) (tables : TableEnv c.tables)
+    (name : String) (q : Query c s) (values : ParamEnv c.params) : IO Unit := do
+  let prepared ←
+    match Query.prepare? q with
+    | .ok prepared =>
+      pure prepared
+    | .error error =>
+      throw (IO.userError s!"{name} should prepare, got {repr error}")
+  let expected ←
+    match q.run tables values with
+    | .ok expected =>
+      pure expected
+    | .error _ =>
+      throw (IO.userError s!"the evaluator should run {name}")
+  match ← Async.block ((prepared.run values).run database) with
+  | .ok found =>
+    check s!"{name} should give the evaluator's rows {repr expected}, got {repr found}"
+        (found == expected)
+    check s!"{name} should give some row, or it compares nothing" !expected.isEmpty
+  | .error error =>
+    throw (IO.userError s!"{name} should run, got {repr error}")
+
+/-- `agreeIn` for the people table. -/
+def agree {s : Schema} (database : Database) (name : String) (q : Query Db s)
+    (values : ParamEnv Db.params) : IO Unit :=
+  agreeIn database (.cons rows .nil) name q values
+
+abbrev Scores : Schema :=
+  [("Id", .int), ("Price", .decimal), ("Score", .double), ("Active", .bool)]
+
+abbrev ScoreDb : Ctx :=
+  { tables := [("espal_test_scores", Scores)],
+    params := [("price", .decimal), ("score", .double), ("active", .bool)] }
+
+def scores : Table "espal_test_scores" Scores :=
+  ⟨⟩
+
+/-- The rows of the scores table. A decimal counts thousandths. -/
+def scoreRows : List (Values Scores) :=
+  [.cons 1 (.cons 1500 (.cons 0.5 (.cons true .nil))),
+    .cons 2 (.cons (-250) (.cons 2.25 (.cons false .nil))),
+    .cons 3 (.cons 1234567 (.cons (-8.0) (.cons true .nil)))]
+
+def byPrice :=
+  query! ScoreDb{
+    from r in scores
+    where r["Price"] >. SqlExpr.param "price"
+    orderBy r["Id"].asc
+    select ![r["Id"].as "Id", r["Price"].as "Price"]}
+
+def byScore :=
+  query! ScoreDb{
+    from r in scores
+    where r["Score"] <. SqlExpr.param "score"
+    where r["Score"] >. SqlExpr.dbl (-100.5)
+    orderBy r["Id"].asc
+    select ![r["Id"].as "Id", r["Score"].as "Score"]}
+
+def byActive :=
+  query! ScoreDb{
+    from r in scores
+    where r["Active"] ==. SqlExpr.param "active"
+    where r["Price"] <. SqlExpr.dec "2000.5"
+    orderBy r["Id"].asc
+    select ![r["Id"].as "Id", r["Active"].as "Active"]}
+
+def checks (database : Database) : IO Unit := do
+  let run (s : Statement) : IO Rows := Async.block (database.write s)
+  discard <| run ⟨"drop table if exists espal_test_people", #[]⟩
+  discard <|
+      run
+        ⟨"create table espal_test_people (\"Id\" int4 primary key, \"Name\" text not null, \"Org\" int8 not null, \"Active\" bool not null, \"Age\" int4, \"Joined\" timestamp not null, \"Ref\" uuid not null)",
+          #[]⟩
+  let insert := "insert into espal_test_people values ($1, $2, $3, $4, $5, $6, $7)"
+  discard <|
+      run
+        ⟨insert,
+          #["1", "Ada", "7", "t", "36", "2026-01-05 09:00:00",
+            "00000000-0000-0000-0000-000000000001"]⟩
+  discard <|
+      run
+        ⟨"insert into espal_test_people values ($1, $2, $3, $4, null, $5, $6)",
+          #["2", "Bo", "7", "f", "2026-02-01 00:00:00", "00000000-0000-0000-0000-000000000002"]⟩
+  discard <|
+      run
+        ⟨insert,
+          #["3", "it's", "9000000000", "t", "18", "2025-12-31 23:59:59",
+            "00000000-0000-0000-0000-000000000003"]⟩
+  discard <|
+      run
+        ⟨insert,
+          #["4", "'; drop table espal_test_people; --", "7", "t", "19", "2026-03-01 12:30:00",
+            "00000000-0000-0000-0000-000000000004"]⟩
+  discard <|
+      run
+        ⟨insert,
+          #["5", "ünïcödé ✓", "8", "t", "70", "2026-01-05 09:00:01",
+            "00000000-0000-0000-0000-000000000005"]⟩
+  let none := "00000000-0000-0000-0000-000000000000"
+  let start := "2000-01-01 00:00:00"
+  agree database "a long parameter" byOrg (env 7 "" start none 0)
+  agree database "a long parameter past 32 bits" byOrg (env 9000000000 "" start none 0)
+  agree database "a text parameter" byName (env 0 "Ada" start none 0)
+  agree database "a text parameter with a quote" byName (env 0 "it's" start none 0)
+  agree database "a text parameter that looks like SQL" byName
+      (env 0 "'; drop table espal_test_people; --" start none 0)
+  agree database "a text parameter outside ASCII" byName (env 0 "ünïcödé ✓" start none 0)
+  agree database "a timestamp parameter and a bool literal" since
+      (env 0 "" "2026-01-05 09:00:00" none 0)
+  agree database "a uuid parameter" byRef (env 0 "" start "00000000-0000-0000-0000-000000000003" 0)
+  agree database "an int parameter on a nullable column and an int literal" adults
+      (env 0 "" start none 19)
+  agree database "a limit and an offset" page (env 0 "" start none 0)
+  discard <| run ⟨"drop table if exists espal_test_scores", #[]⟩
+  discard <|
+      run
+        ⟨"create table espal_test_scores (\"Id\" int4 primary key, \"Price\" numeric(12,3) not null, \"Score\" float8 not null, \"Active\" bool not null)",
+          #[]⟩
+  for row in
+    [#["1", "1.500", "0.5", "t"], #["2", "-0.250", "2.25", "f"], #["3", "1234.567", "-8", "t"]] do
+    discard <| run ⟨"insert into espal_test_scores values ($1, $2, $3, $4)", row⟩
+  let scoreTables : TableEnv ScoreDb.tables := .cons scoreRows .nil
+  agreeIn database scoreTables "a decimal parameter" byPrice (.cons 0 (.cons 0.0 (.cons true .nil)))
+  agreeIn database scoreTables "a negative decimal parameter" byPrice
+      (.cons (-1000) (.cons 0.0 (.cons true .nil)))
+  agreeIn database scoreTables "a double parameter and a double literal" byScore
+      (.cons 0 (.cons 2.5 (.cons true .nil)))
+  agreeIn database scoreTables "a bool parameter and a decimal literal" byActive
+      (.cons 0 (.cons 0.0 (.cons true .nil)))
+  agreeIn database scoreTables "a false bool parameter" byActive
+      (.cons 0 (.cons 0.0 (.cons false .nil)))
+  discard <| run ⟨"drop table espal_test_scores", #[]⟩
+  discard <| run ⟨"drop table espal_test_people", #[]⟩
+
+end Prepared
+
 public def main : IO UInt32 := do
   let some conninfo ←
     IO.getEnv
         "ESPAL_TEST_DATABASE" | throw (IO.userError "set ESPAL_TEST_DATABASE to a libpq connection string")
   let pool ← Pool.connect (.wrap conninfo) (size := 2)
-  let outcome ← (checks pool).toBaseIO
+  let outcome ←
+    (do
+          checks pool;
+          Prepared.checks pool.database).toBaseIO
   -- The pool is closed on a failure too, since its tasks would keep the process alive.
   pool.close
   match outcome with
