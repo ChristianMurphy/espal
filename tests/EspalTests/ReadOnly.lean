@@ -97,7 +97,7 @@ example (id : Nat) (world : World) : ((show_ {} id).run.eval world).2.written = 
 /-! A `GET` handler that writes is an error that shows the statement. -/
 
 /--
-error: `ReadOnlyTests.touchUser` answers a `GET` request, which must leave the database as it was, and it sends
+error: `ReadOnlyTests.touchUser` answers a `GET` or `HEAD` request, which must leave the database as it was, and it sends
   statement (touch id)
 which may write.
 Read with `query`, or give the route another method.
@@ -118,7 +118,7 @@ def viaHelper (_ : Public) (id : Nat) : Fails FindError Text := do
   return name
 
 /--
-error: `ReadOnlyTests.viaHelper` answers a `GET` request, which must leave the database as it was, and it sends
+error: `ReadOnlyTests.viaHelper` answers a `GET` or `HEAD` request, which must leave the database as it was, and it sends
   statement { sql := "insert into audit values ($1)", params := #[toString id] }
 which may write.
 Read with `query`, or give the route another method.
@@ -133,7 +133,7 @@ def inLoop (_ : Public) (count : Clamp 1 5) : Handler Text := do
   return "ok"
 
 /--
-error: `ReadOnlyTests.inLoop` answers a `GET` request, which must leave the database as it was, and it sends
+error: `ReadOnlyTests.inLoop` answers a `GET` or `HEAD` request, which must leave the database as it was, and it sends
   statement (touch i)
 which may write.
 Read with `query`, or give the route another method.

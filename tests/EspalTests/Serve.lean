@@ -140,6 +140,59 @@ def check (label : String) (ok : Bool) : IO Unit :=
     check s!"POST /notes/ should get 404 without Allow, got {repr result}"
         (result == (.notFound, "Not Found", none))
 
+/-- What a request for `target` with `method` and no body is answered with: the status, the text
+body and the `header` value. -/
+def askWith (method : Method) (header target : String) : IO (Status × String × Option String) := do
+  let uri ← parseTarget target
+  let body ← Async.block Body.empty
+  let request := (Request.get uri).body body
+  answerWith header { request with line := { request.line with method } }
+
+/-!
+`HEAD` answers wherever `GET` does, with the same status and headers. The handler's response
+still holds the body. `Std.Http.Server` leaves its bytes out for `HEAD` and sends its size as
+`Content-Length`. A path with no `GET` row answers `405`, and a path with no route `404`.
+-/
+
+#eval
+  show IO Unit from do
+    for (target, status) in
+      [("/plaintext", Status.ok), ("/users/7", .ok), ("/queries?queries=20", .ok),
+        ("/nope", .notFound), ("/plaintext/", .notFound), ("/users/%ff", .badRequest)] do
+      let result ← askWith .get "content-type" target
+      let head ← askWith .head "content-type" target
+      check s!"GET {target} should get {repr status}, got {repr result}" (result.1 == status)
+      check s!"HEAD {target} should get what GET gets, got {repr head}" (head == result)
+    let result ← askWith .get "etag" "/tagged"
+    check s!"GET /tagged should have a body and an ETag, got {repr result}"
+        (result.2.1 == "seven" && result.2.2.isSome)
+    let head ← askWith .head "etag" "/tagged"
+    check s!"HEAD /tagged should keep the ETag, got {repr head}" (head == result)
+    let result ← askWith .head "allow" "/notes"
+    check s!"HEAD /notes should get 405 with Allow: POST, OPTIONS, got {repr result}"
+        (result.1 == .methodNotAllowed && result.2.2 == some "POST, OPTIONS")
+
+/-!
+`OPTIONS` for a path with a route answers `204` with the path's methods in `Allow`, and declares
+no content type. A path with no route answers `404`.
+-/
+
+#eval
+  show IO Unit from do
+    for (target, allow) in
+      [("/plaintext", "GET, HEAD, OPTIONS"), ("/notes", "POST, OPTIONS"),
+        ("/users/7", "GET, HEAD, OPTIONS")] do
+      let result ← askWith .options "allow" target
+      check s!"OPTIONS {target} should get 204 with Allow: {allow}, got {repr result}"
+          (result == (.noContent, "", some allow))
+      let (_, _, contentType) ← askWith .options "content-type" target
+      check s!"OPTIONS {target} should declare no content type, got {repr contentType}"
+          contentType.isNone
+    for target in ["/nope", "/plaintext/", "/users/new"] do
+      let result ← askWith .options "allow" target
+      check s!"OPTIONS {target} should get 404 without Allow, got {repr result}"
+          (result == (.notFound, "Not Found", none))
+
 /-!
 A target with a path segment or a query pair that isn't valid UTF-8 once decoded gets `400`. A
 `%25ff` decodes to the text `%ff`, and is answered as any other path.
@@ -190,11 +243,11 @@ A target with a path segment or a query pair that isn't valid UTF-8 once decoded
     let uri ← parseTarget "/notes"
     let body ← Async.block Body.empty
     let result ← answerWith "allow" ((Request.get uri).body body)
-    check s!"GET /notes should get 405 with Allow: POST, got {repr result}"
-        (result == (.methodNotAllowed, problem, some "POST"))
+    check s!"GET /notes should get 405 with Allow: POST, OPTIONS, got {repr result}"
+        (result == (.methodNotAllowed, problem, some "POST, OPTIONS"))
     let result ← answerWith "allow" (← postRequest "/users/7" "" none)
-    check s!"POST /users/7 should get 405 with Allow: GET, got {repr result}"
-        (result == (.methodNotAllowed, problem, some "GET"))
+    check s!"POST /users/7 should get 405 with Allow: GET, HEAD, OPTIONS, got {repr result}"
+        (result == (.methodNotAllowed, problem, some "GET, HEAD, OPTIONS"))
     let result ← answerWith "allow" (← postRequest "/nope" "" none)
     check s!"POST /nope should get 404 without Allow, got {repr result}"
         (result == (.notFound, "Not Found", none))

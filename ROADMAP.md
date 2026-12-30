@@ -157,6 +157,8 @@ The proof assumes the HTTP layer passes the path through unchanged. Percent-deco
 
 A path that ends in a slash after a segment, such as `/users/`, answers `404`. lean-routing's matcher accepts it for the route `/users`, and `Api.match?` refuses it, so a rule written for the declared path covers the route. A target with a path segment or query pair that isn't valid UTF-8 once decoded answers `400`.
 
+`HEAD` answers wherever `GET` does, by running the `GET` row, and the server leaves the body out. A row declared as `HEAD` must leave the database as it was, as a `GET` row must. `OPTIONS` answers `204` with the path's methods in `Allow` for any path that has a route.
+
 ### Every endpoint is reachable
 
 The `api` macro proves that each endpoint's requests reach that endpoint and no earlier one. A shadowed endpoint fails to compile with "endpoint … is unreachable".

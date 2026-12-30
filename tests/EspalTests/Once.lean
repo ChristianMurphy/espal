@@ -183,7 +183,7 @@ api Orders where
 /-! A `GET` row refuses `once`, as it refuses any write. -/
 
 /--
-error: `OnceTests.place` answers a `GET` request, which must leave the database as it was, and it sends
+error: `OnceTests.place` answers a `GET` or `HEAD` request, which must leave the database as it was, and it sends
   once key [order key.key, order "audit"]
 which may write.
 Read with `query`, or give the route another method.

@@ -272,7 +272,7 @@ def badMethod (_ : Public) (after : After Nat) : Paged User Nat :=
 
 /--
 error: handler `ApiPagedTests.badMethod` takes `after : After`, which the request's cursor fills.
-Only a GET row takes one, and this row is POST.
+Only a GET or HEAD row takes one, and this row is POST.
 -/
 #guard_msgs in
 api BadMethod where

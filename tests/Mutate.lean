@@ -252,7 +252,34 @@ def mutations : List Mutation :=
       "  target.path.segments.all (·.decode.isSome)", .tests "EspalTests.Serve"⟩,
     ⟨"path: a query key is not checked for decoding", serve,
       "      key.decode.isSome && (value.map (·.decode.isSome)).getD true",
-      "      (value.map (·.decode.isSome)).getD true", .tests "EspalTests.Serve"⟩]
+      "      (value.map (·.decode.isSome)).getD true", .tests "EspalTests.Serve"⟩,
+    -- HEAD and OPTIONS.
+    ⟨"methods: a HEAD reply keeps the body", apiTable,
+      "    if method == .head then reply.withoutBody else reply", "    reply", .proof⟩,
+    ⟨"methods: HEAD doesn't fall back to GET", apiTable,
+      "  | none => if method == .head then t.match? .get path else none", "  | none => none",
+      .proof⟩,
+    ⟨"methods: every method falls back to GET", apiTable,
+      "  | none => if method == .head then t.match? .get path else none",
+      "  | none => t.match? .get path", .proof⟩,
+    ⟨"methods: the GET row answers before a HEAD row", apiTable,
+      "  match t.match? method path with\n  | some found => some found\n  | none => if method == .head then t.match? .get path else none",
+      "  match (if method == .head then t.match? .get path else none) with\n  | some found => some found\n  | none => t.match? method path",
+      .proof⟩,
+    ⟨"methods: a HEAD row may write", apiTable,
+      "      if r.methodText == \"GET\" || r.methodText == \"HEAD\" then\n        withRef r.ref <| liftTermElabM <| liftM <| Espal.Budget.ensureReads r.handler",
+      "      if r.methodText == \"GET\" then\n        withRef r.ref <| liftTermElabM <| liftM <| Espal.Budget.ensureReads r.handler",
+      .tests "EspalTests.ApiMethod"⟩,
+    ⟨"methods: the server's HEAD doesn't fall back to GET", serve,
+      "if isHead then (respond? routes request).orElse fun _ => respond? routes asGet",
+      "if isHead then respond? routes request", .tests "EspalTests.Serve"⟩,
+    ⟨"methods: OPTIONS gets 405", serve,
+      "    if request.line.method == .options then (Reply.options (t.allowText path)).toResponse\n    else (Reply.methodNotAllowed (t.allowText path)).toResponse",
+      "    (Reply.methodNotAllowed (t.allowText path)).toResponse", .tests "EspalTests.Serve"⟩,
+    ⟨"methods: OPTIONS answers a path with no route", serve,
+      "  if (t.allowed path).isEmpty then defaultNotFound request",
+      "  if (t.allowed path).isEmpty && request.line.method != .options then defaultNotFound request",
+      .tests "EspalTests.Serve"⟩]
 
 /-- How often `part` occurs in `whole`. -/
 def occurrences (whole part : String) : Nat :=

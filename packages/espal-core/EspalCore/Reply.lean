@@ -48,6 +48,10 @@ structure Reply where
   headers : List (String × String) := []
   deriving Inhabited
 
+/-- `reply` with its status and headers and no body, which is the answer to a `HEAD` request. -/
+def Reply.withoutBody (reply : Reply) : Reply :=
+  { reply with body := ByteArray.empty }
+
 /-- The parts of a request's headers that an endpoint reads. -/
 structure Head where
   /-- The value of the `Content-Type` header. -/
@@ -212,6 +216,11 @@ def Reply.methodNotAllowed (allow : List String) : Reply :=
   ⟨405, "application/problem+json",
     "{\"type\":\"/problems/method-not-allowed\",\"title\":\"The method is not allowed for this path\",\"status\":405}".toUTF8,
     [("allow", ", ".intercalate allow)]⟩
+
+/-- The `204` reply to an `OPTIONS` request for a path that answers the methods in `allow`. The
+`Allow` header lists them. An empty content type means the response declares none. -/
+def Reply.options (allow : List String) : Reply :=
+  ⟨204, "", ByteArray.empty, [("allow", ", ".intercalate allow)]⟩
 
 /-- The `415` reply for a body that doesn't declare `mediaType`, as an RFC 9457 problem. The
 `Accept-Post` header names the type. -/

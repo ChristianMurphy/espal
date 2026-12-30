@@ -185,7 +185,7 @@ example (k : String) (world : World) : ((findKey {} k).eval world).2.committed =
 /-! A `GET` row refuses `statement?` and `atomically`, as it refuses `statement`. -/
 
 /--
-error: `AtomicallyTests.addKey` answers a `GET` request, which must leave the database as it was, and it sends
+error: `AtomicallyTests.addKey` answers a `GET` or `HEAD` request, which must leave the database as it was, and it sends
   statement? (key k)
 which may write.
 Read with `query`, or give the route another method.
@@ -195,7 +195,7 @@ api WritesOne where
   GET "/keys/:k/add" => addKey
 
 /--
-error: `AtomicallyTests.place` answers a `GET` request, which must leave the database as it was, and it sends
+error: `AtomicallyTests.place` answers a `GET` or `HEAD` request, which must leave the database as it was, and it sends
   atomically [key k, order k]
 which may write.
 Read with `query`, or give the route another method.

@@ -336,7 +336,7 @@ info: Espal.Clamp.fromQuery_ok (lo hi : Nat) (h : lo ≤ hi) (s : Option String)
 
 /--
 info: Espal.Api.mem_allowed_iff.{u} {α : Type u} (t : Espal.Api α) (path : List String) (m : Std.Http.Method) :
-  m ∈ t.allowed path ↔ (t.match? m path).isSome = true
+  m ∈ t.allowed path ↔ (t.route? m path).isSome = true
 -/
 #guard_msgs in
 #check Espal.Api.mem_allowed_iff
@@ -1281,3 +1281,40 @@ info: @Espal.Api.match?_pathOf : ∀ {α : Type u_1} (t : Espal.Api α) (i : Fin
 /-- info: 'Espal.Api.match?_pathOf' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms Espal.Api.match?_pathOf
+
+/--
+info: Espal.Api.route?_head.{u} {α : Type u} (t : Espal.Api α) (path : List String)
+  (h : t.match? Std.Http.Method.head path = none) :
+  t.route? Std.Http.Method.head path = t.match? Std.Http.Method.get path
+-/
+#guard_msgs in
+#check Espal.Api.route?_head
+
+/-- info: 'Espal.Api.route?_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Api.route?_head
+
+/--
+info: Espal.Api.route?_of_ne_head.{u} {α : Type u} (t : Espal.Api α) (method : Std.Http.Method) (path : List String)
+  (h : method ≠ Std.Http.Method.head) : t.route? method path = t.match? method path
+-/
+#guard_msgs in
+#check Espal.Api.route?_of_ne_head
+
+/-- info: 'Espal.Api.route?_of_ne_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Api.route?_of_ne_head
+
+/--
+info: Espal.Api.reply?_head (t : Espal.Api Espal.Guarded) (path : List String) (query : Espal.Query) (head : Espal.Head)
+  (body : ByteArray) (world : Espal.World) (identity : Option Espal.Identity) (pager : Option Espal.Pager)
+  (h : t.match? Std.Http.Method.head path = none) :
+  t.reply? Std.Http.Method.head path query head body world identity pager =
+    Option.map Espal.Reply.withoutBody (t.reply? Std.Http.Method.get path query head body world identity pager)
+-/
+#guard_msgs in
+#check Espal.Api.reply?_head
+
+/-- info: 'Espal.Api.reply?_head' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms Espal.Api.reply?_head
