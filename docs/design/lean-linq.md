@@ -34,7 +34,11 @@ These would help, and Espal can add them on top if upstream prefers not to:
 - Escape `%` and `_` when a value becomes a `LIKE` pattern.
 - Check bind parameters against each database's limit, and send Postgres batch lookups as one array with `= ANY($1)`.
 - Name the loop in the error for a query per row. Today it reads `failed to synthesize instance of type class HasBillF`.
-- Make `scanParams` total, since the Postgres and MySQL drivers call it on every query.
+- Make `scanParams` total, since the Postgres and MySQL drivers call it on every query. Espal's `Wire.placeholders` is a total version, and tests compare the two.
+
+Espal pins a fork for one more change, which is not upstream yet. Inside a module, Lean's kernel unfolds only definitions whose bodies are exposed. Core doesn't expose `toString` on a number, `String.intercalate` or `String.toUpper`, and `String.replace` gets stuck in any file. lean-linq's compiler used all four, so a kernel proof about a compiled query failed in every Espal module. The [`kernel-friendly-strings`](https://github.com/ChristianMurphy/lean-linq/tree/kernel-friendly-strings) branch replaces them with structural functions that give the same text. `prepare%` depends on that, so Espal requires the fork until lean-linq takes the change.
+
+Measured on Lean 4.36.0, the kernel proves that a query prepares with no cost we could measure. A kernel proof that the prepared text equals a literal took about 2 s for a 130-character query and about 8 s for a 330-character join. So `prepare%` proves that the query prepares, and the program computes the text once when it starts.
 
 ## What Espal uses today
 
@@ -46,7 +50,8 @@ Espal's `Eff` is that type with a few operations, which read the clock, draw a r
 
 - Models declared with an attribute, which generate lean-linq schemas and tables.
 - Tenant scopes and the proofs behind [tenant isolation](../../ROADMAP.md#tenant-isolation).
-- The [injection](../../ROADMAP.md#no-sql-injection) theorem over lean-linq's compiler. We port it first, to learn what proofs cost on this representation.
+- Prepared queries, in `espal-query`. `Query.prepare?` compiles a query for Postgres once and replaces each named placeholder with a numbered one and a cast, such as `$1::int4`. `prepare%` has Lean's kernel check, while the program builds, that the query can be prepared. A query that uses a parameter that allows null is refused for now, and so is a parameter whose name is no plain identifier.
+- The [injection](../../ROADMAP.md#no-sql-injection) theorem for named parameters, `Prepared.statement_sql`. The same theorem for literals has to follow lean-linq's compiler through each of its constructors. The first step is proved in a scratch file: `pushParam` returns the same placeholder for any two values, and leaves states that differ only in values. The rest needs a function that erases literals from a query and an induction over the compiler's mutual block of about 490 lines, with binders that take functions. That work belongs in lean-linq, beside the compiler.
 - A count theorem for Espal's client, which lean-linq's theorems cover only for the evaluator.
 - Pipelining for independent queries. The author of lean-linq plans a separate layer for them, so Espal coordinates with that plan before building its own.
 
@@ -57,5 +62,6 @@ Espal copies the core with its MIT notice, as the contributing guide allows, and
 ## Risks
 
 - One person maintains lean-linq.
+- lean-linq's evaluator orders text by code point, and Postgres orders it by the database's collation. Under `en_US.utf8` a name that starts with `'` sorts after `Ada`, and the evaluator puts it first. A theorem about the evaluator's order of text says nothing about such a server.
 - Nobody has measured what proofs cost on its representation yet, which is why the injection proof comes first.
 - Its errors come from instance search and tactics, so Espal's custom messages have to wrap them.
