@@ -128,6 +128,40 @@ def check (label : String) (ok : Bool) : IO Unit :=
       check s!"{target} should get {repr (status, text)}, got {repr result}"
           (result == (status, text))
 
+/-! A path that ends in a slash after a segment gets `404`, with no `Allow`, for any method. -/
+
+#eval
+  show IO Unit from do
+    for target in ["/plaintext/", "/users/7/", "/queries/?queries=2"] do
+      let result ← get target
+      check s!"{target} should get 404, got {repr result}" (result == (.notFound, "Not Found"))
+    let result ←
+      answerWith "allow" (← postRequest "/notes/" "{\"text\":\"hi\"}" (some "application/json"))
+    check s!"POST /notes/ should get 404 without Allow, got {repr result}"
+        (result == (.notFound, "Not Found", none))
+
+/-!
+A target with a path segment or a query pair that isn't valid UTF-8 once decoded gets `400`. A
+`%25ff` decodes to the text `%ff`, and is answered as any other path.
+-/
+
+#eval
+  show IO Unit from do
+    let problem := (String.fromUTF8? Reply.badTarget.body).getD ""
+    check "the problem names the target" ((problem.splitOn "/problems/target").length == 2)
+    for target in
+      ["/%ff", "/users/%ff", "/users/%c0%af", "/plaintext?x=%ff", "/queries?queries=2&label=%FF",
+        "/queries?label=%ff&label=a", "/queries?%ff=1", "/nope?x=%ff"] do
+      let result ← get target
+      check s!"{target} should get 400, got {repr result}" (result == (.badRequest, problem))
+    for (target, status, text) in
+      [("/%25ff", Status.notFound, "Not Found"), ("/queries?label=%25ff", .ok, "1 rows (some %ff)"),
+        ("/queries?label=%C3%A9", .ok, "1 rows (some é)"),
+        ("/queries?label", .ok, "1 rows (some )")] do
+      let result ← get target
+      check s!"{target} should get {repr (status, text)}, got {repr result}"
+          (result == (status, text))
+
 #eval
   show IO Unit from do
     let malformed :=

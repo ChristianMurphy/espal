@@ -182,6 +182,13 @@ def Reply.badQuery (parameter detail : String) : Reply :=
         "}").toUTF8,
     []⟩
 
+/-- The `400` reply for a request target with a path segment or query pair that isn't valid UTF-8
+once percent-decoded, as an RFC 9457 problem. -/
+def Reply.badTarget : Reply :=
+  ⟨400, "application/problem+json",
+    "{\"type\":\"/problems/target\",\"title\":\"The request target can't be decoded\",\"status\":400,\"detail\":\"A path segment or query pair isn't valid UTF-8 once percent-decoded.\"}".toUTF8,
+    []⟩
+
 /-- The `400` reply for a cursor that can't be used, as an RFC 9457 problem. It gives no reason,
 so a caller can't tell an expired cursor from a forged one. -/
 def Reply.badCursor : Reply :=

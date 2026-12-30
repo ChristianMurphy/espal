@@ -66,4 +66,45 @@ api Notes where
 
 #guard (Reply.methodNotAllowed ["GET"]).status == 405
 
+/-!
+A path that ends in a slash after a segment answers no method, so `/notes/` gets `404` where
+`/notes` answers. lean-routing's `matchTable` would accept it.
+-/
+
+#guard (matchTable Notes.routes .get ["notes", ""]).isSome
+
+#guard (Notes.match? .get ["notes", ""]).isNone
+
+#guard (Notes.match? .get ["notes"]).isSome
+
+#guard Notes.allowed ["notes", ""] == []
+
+#guard Notes.allowed ["notes", "7", ""] == []
+
+#guard (Notes.reply? .delete ["notes", "7", ""]).isNone
+
+#guard (Notes.reply? .delete ["notes", "7"]).isSome
+
+/-! The root decodes to one empty segment, and it is not slashed. -/
+
+def home (_ : Public) : Text :=
+  "home"
+
+api Root where
+  GET "/" => home
+
+#guard !slashed [""]
+
+#guard !slashed []
+
+#guard slashed ["", ""]
+
+#guard !slashed ["notes", "", "7"]
+
+#guard (Root.reply? .get [""]).isSome
+
+#guard Root.allowed [""] == [.get]
+
+#guard Root.allowed ["", ""] == []
+
 end ApiMethodTests
