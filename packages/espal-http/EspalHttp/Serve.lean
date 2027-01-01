@@ -16,10 +16,12 @@ public import RoutingStd
 index, and `serve` runs it. A route that takes a body gets the request's bytes, up to `maxBody`.
 A longer body gets `413`, and the route's handler doesn't run. A body that doesn't declare the
 route's media type gets `415` before the server reads it. A request whose path matches a route
-under another method gets `405` with an `Allow` header.
+under another method gets `405` with an `Allow` header. A path that ends in a slash after a
+segment gets `404`, and a target that doesn't percent-decode to UTF-8 gets `400`.
 
 Espal's link theorem is stated over lean-routing's `matchTable`. The index finds the same route as
-`matchTable`, by `RouteIndex.matchTable_eq`, which lean-routing proves in its tests.
+`matchTable`, by `RouteIndex.matchTable_eq`, which lean-routing proves in its tests. `Api.match?`
+is `matchTable` without slashed paths, and `Api.toHandler` makes the same check before the index.
 -/
 
 @[expose] public section
@@ -42,8 +44,17 @@ def Reply.toResponse (reply : Reply) : ContextAsync (Response Body.Any) :=
       (builder.header? name value).getD builder
   Engine.stdBytes builder reply.body
 
+/-- Whether every path segment and every query key and value of `target` is valid UTF-8 once
+percent-decoded. For a target that isn't, core gives a segment such as `%ff` back undecoded, the
+same text that `%25ff` decodes to, and `targetQuery` leaves the pair out. So the server answers
+such a request `400` before it reads the path or the query. -/
+def decodes (target : RequestTarget) : Bool :=
+  target.path.segments.all (·.decode.isSome) &&
+    target.query.toArray.all fun (key, value) =>
+      key.decode.isSome && (value.map (·.decode.isSome)).getD true
+
 /-- The decoded query of `target`. A key or value that isn't valid UTF-8 once decoded is left
-out. -/
+out, which happens for no target that `decodes`. -/
 def targetQuery (target : RequestTarget) : Query :=
   target.query.toArray.toList.filterMap fun (key, value) => do
     let key ← key.decode
@@ -124,12 +135,18 @@ def Api.unmatched {α : Type u} (t : Api α) : Result .std := fun request =>
   | [] => defaultNotFound request
   | allow => (Reply.methodNotAllowed (allow.map toString)).toResponse
 
-/-- The handler that answers `t`'s routes, and answers any other request with `Api.unmatched`. -/
+/-- The handler that answers `t`'s routes, and answers any other request with `Api.unmatched`. A
+target that doesn't decode gets `400`. A slashed path gets `404` as `Api.match?` gives it, before
+lean-routing's index, which would accept it, sees the request. -/
 def Api.toHandler (t : Api Guarded) (maxBody : Nat := defaultMaxBody)
     (database : Option Tenant → Database := fun _ => .none) (authenticate : Authenticate := .none)
     (pager : Option Pager := none) : StatelessHandler .std :=
-  (t.map fun guarded => guarded.answer authenticate maxBody database pager).index.toHandler
-    t.unmatched
+  let routes := (t.map fun guarded => guarded.answer authenticate maxBody database pager).index
+  .ofFn fun request =>
+    if !decodes request.line.uri then Reply.badTarget.toResponse
+    else
+      if slashed (decodedPath request.line.uri) then t.unmatched request
+      else (respond? routes request).getD (t.unmatched request)
 
 /-- Serves `t` on `addr` until the server shuts down. -/
 def serve (t : Api Guarded) (addr : Net.SocketAddress) (config : Http.Config := {})

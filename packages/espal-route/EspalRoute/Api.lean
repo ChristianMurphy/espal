@@ -109,16 +109,57 @@ so building it checks nothing again. -/
 def Api.index {α : Type u} (t : Api α) : RouteIndex α :=
   RouteIndex.of t.routes (unshadowed_of_linksDisjoint t.links_disjoint)
 
+/-- Whether `path` ends in a slash after a segment, as `/users/` does. The root `/` decodes to one
+empty segment and is not slashed. -/
+def slashed (path : List String) : Bool :=
+  1 < path.length && path.getLast? == some ""
+
+/-- The route of `t` that answers `method` on `path`, with its handler applied to the captures.
+
+lean-routing's `matchTable` accepts one trailing empty segment, so `/users/` would reach the row
+for `/users`. A check on the declared path, such as a proxy rule, doesn't see that second
+spelling. `match?` refuses a `slashed` path, so each route has one. -/
+def Api.match? {α : Type u} (t : Api α) (method : Std.Http.Method) (path : List String) :
+    Option (MatchedRoute × α) :=
+  if slashed path then none else matchTable t.routes method path
+
+/-- No route answers a slashed path. -/
+theorem Api.match?_slashed {α : Type u} (t : Api α) (method : Std.Http.Method) (path : List String)
+    (h : slashed path = true) : t.match? method path = none := by simp [Api.match?, h]
+
+/-- A link that isn't slashed reaches its route through `match?`, with the arguments it was built
+from. -/
+theorem Api.match?_pathOf {α : Type u} (t : Api α) (i : Fin t.routes.length)
+    (args : Args t.routes[i].segs) (hl : Linkable t.routes[i].segs args)
+    (hs : slashed (pathOf t.routes[i].segs args) = false) :
+    t.match? t.routes[i].method (pathOf t.routes[i].segs args) =
+      some
+        (⟨t.routes[i].method, t.routes[i].segs⟩,
+          applyHandler t.routes[i].segs t.routes[i].handler args) := by
+  have link := t.matchTable_pathOf i args hl
+  simp only [Api.match?, hs, Bool.false_eq_true, ite_false]
+  exact link
+
 /-- The methods that `path` answers in `t`. A request for `path` with any other method gets `405`
 when this list has a method, and `404` when it has none. -/
 def Api.allowed {α : Type u} (t : Api α) (path : List String) : List Std.Http.Method :=
-  (t.routes.map (·.method)).eraseDups.filter fun m => (matchTable t.routes m path).isSome
+  (t.routes.map (·.method)).eraseDups.filter fun m => (t.match? m path).isSome
+
+/-- A slashed path answers no method, so a request for it gets `404`. -/
+theorem Api.allowed_slashed {α : Type u} (t : Api α) (path : List String)
+    (h : slashed path = true) : t.allowed path = [] := by
+  simp [Api.allowed, t.match?_slashed _ path h]
 
 /-- `allowed` lists exactly the methods whose route matches the path. -/
 theorem Api.mem_allowed_iff {α : Type u} (t : Api α) (path : List String) (m : Std.Http.Method) :
-    m ∈ t.allowed path ↔ (matchTable t.routes m path).isSome := by
+    m ∈ t.allowed path ↔ (t.match? m path).isSome := by
   simp only [Api.allowed, List.mem_filter, and_iff_right_iff_imp]
   intro h
+  have h : (matchTable t.routes m path).isSome := by
+    unfold Api.match? at h
+    split at h
+    · simp at h
+    · exact h
   obtain ⟨x, hx⟩ := Option.isSome_iff_exists.1 h
   obtain ⟨r, hr, hm⟩ := List.exists_of_findSome?_eq_some hx
   have hbeq : (r.method == m) = true := by
@@ -134,7 +175,7 @@ def Api.reply? (t : Api Guarded) (method : Std.Http.Method) (path : List String)
     (query : Query := []) (head : Head := {}) (body : ByteArray := ByteArray.empty)
     (world : World := { clock := 0 }) (identity : Option Identity := none)
     (pager : Option Pager := none) : Option Reply :=
-  match matchTable t.routes method path with
+  match t.match? method path with
   | some (_, guarded) => some ((guarded.replyWith identity pager query head body).value world)
   | none => none
 

@@ -46,6 +46,9 @@ def mac : String :=
 def macC : String :=
   "packages/espal-auth/c/mac.c"
 
+def apiTable : String :=
+  "packages/espal-route/EspalRoute/Api.lean"
+
 def cursor : String :=
   "packages/espal-auth/EspalAuth/Cursor.lean"
 
@@ -261,7 +264,26 @@ def mutations : List Mutation :=
     ⟨"postgres: a result the client can't read has no message", pqC,
       ": \"the server sent a result this client doesn't read\");", ": \"\");", .postgresTest⟩,
     ⟨"postgres: a closed pool connects again", pool, "        if ← pool.closed.get then",
-      "        if ← (pure false : BaseIO Bool) then", .postgresTest⟩]
+      "        if ← (pure false : BaseIO Bool) then", .postgresTest⟩,
+    -- Paths and request targets.
+    ⟨"path: a trailing slash reaches the route", apiTable,
+      "  if slashed path then none else matchTable t.routes method path",
+      "  if false then none else matchTable t.routes method path", .proof⟩,
+    ⟨"path: the root counts as slashed", apiTable,
+      "  1 < path.length && path.getLast? == some \"\"", "  path.getLast? == some \"\"",
+      .tests "EspalTests.ApiMethod"⟩,
+    ⟨"path: the server lets a trailing slash through", serve,
+      "      if slashed (decodedPath request.line.uri) then t.unmatched request",
+      "      if false then t.unmatched request", .tests "EspalTests.Serve"⟩,
+    ⟨"path: a target that doesn't decode is served", serve,
+      "    if !decodes request.line.uri then Reply.badTarget.toResponse",
+      "    if false then Reply.badTarget.toResponse", .tests "EspalTests.Serve"⟩,
+    ⟨"path: only the path is checked for decoding", serve,
+      "  target.path.segments.all (·.decode.isSome) &&\n    target.query.toArray.all fun (key, value) =>\n      key.decode.isSome && (value.map (·.decode.isSome)).getD true",
+      "  target.path.segments.all (·.decode.isSome)", .tests "EspalTests.Serve"⟩,
+    ⟨"path: a query key is not checked for decoding", serve,
+      "      key.decode.isSome && (value.map (·.decode.isSome)).getD true",
+      "      (value.map (·.decode.isSome)).getD true", .tests "EspalTests.Serve"⟩]
 
 /-- How often `part` occurs in `whole`. -/
 def occurrences (whole part : String) : Nat :=
