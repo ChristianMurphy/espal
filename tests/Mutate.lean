@@ -19,6 +19,9 @@ inductive Notices where
   | tests (module : String)
   /-- `lake exe auth-test`, which runs the compiled C. -/
   | authTest
+  /-- `lake exe postgres-test`, which needs a server named by `ESPAL_TEST_DATABASE`. Without the
+  variable the mutation is skipped. -/
+  | postgresTest
 
 /-- One change to the sources that makes Espal wrong. -/
 structure Mutation where
@@ -72,6 +75,15 @@ def guarded : String :=
 
 def reply : String :=
   "packages/espal-core/EspalCore/Reply.lean"
+
+def pqC : String :=
+  "packages/espal-postgres/c/pq.c"
+
+def connection : String :=
+  "packages/espal-postgres/EspalPostgres/Connection.lean"
+
+def pool : String :=
+  "packages/espal-postgres/EspalPostgres/Pool.lean"
 
 def serve : String :=
   "packages/espal-http/EspalHttp/Serve.lean"
@@ -234,6 +246,25 @@ def mutations : List Mutation :=
       .tests "EspalTests.QueryWire"⟩,
     ⟨"prepared: a cast's second colon starts a name", wire, "if rest.head? == some 58 then scan",
       "if rest.head? == some 0 then scan", .tests "EspalTests.QueryWire"⟩,
+    -- The Postgres binding, connection and pool.
+    ⟨"postgres: a NUL byte is sent on", connection,
+      "  if s.sql.contains '\\x00' || s.params.any (·.contains '\\x00') then", "  if false then",
+      .postgresTest⟩,
+    ⟨"postgres: the binding sends a NUL byte on", pqC,
+      "  return strlen(lean_string_cstr(s)) != lean_string_size(s) - 1;", "  return 0;",
+      .postgresTest⟩,
+    ⟨"postgres: too many parameters reach the binding", connection,
+      "if maxParams < s.params.size then", "if false then", .postgresTest⟩,
+    ⟨"postgres: a batch skips the check before sending", connection,
+      "  if let some refusal := ss.findSome? unsendable? then",
+      "  if let some refusal := (none : Option Refusal) then", .postgresTest⟩,
+    ⟨"postgres: an empty statement ends the connection", pqC,
+      "st == PGRES_TUPLES_OK || st == PGRES_COMMAND_OK || st == PGRES_EMPTY_QUERY",
+      "st == PGRES_TUPLES_OK || st == PGRES_COMMAND_OK", .postgresTest⟩,
+    ⟨"postgres: a result the client can't read has no message", pqC,
+      ": \"the server sent a result this client doesn't read\");", ": \"\");", .postgresTest⟩,
+    ⟨"postgres: a closed pool connects again", pool, "        if ← pool.closed.get then",
+      "        if ← (pure false : BaseIO Bool) then", .postgresTest⟩,
     -- Paths and request targets.
     ⟨"path: a trailing slash reaches the route", apiTable,
       "  if slashed path then none else matchTable t.routes method path",
@@ -317,6 +348,15 @@ def noticedBy (notices : Notices) : IO (Option String) := do
       return none
     else
       return some "auth-test"
+  | .postgresTest =>
+    if (← IO.getEnv "ESPAL_TEST_DATABASE").isNone then
+      return some "nothing, since ESPAL_TEST_DATABASE names no server (skipped)"
+    unless ← succeeds "." "lake" #["build", "postgres-test"] do
+      return some "the build of postgres-test"
+    if ← succeeds "." "lake" #["exe", "postgres-test"] then
+      return none
+    else
+      return some "postgres-test"
 
 /-- Applies one mutation, looks for what notices, and puts the file back. The result says why
 the mutation failed the run, if it did. -/
@@ -341,7 +381,8 @@ def try_ (mutation : Mutation) : IO (Option String) := do
         (match mutation.notices with
         | .proof => "the root package still builds, so no proof noticed"
         | .tests module => s!"{module} still builds"
-        | .authTest => "auth-test still passes")
+        | .authTest => "auth-test still passes"
+        | .postgresTest => "postgres-test still passes")
 
 public def main (args : List String) : IO UInt32 := do
   let chosen :=

@@ -70,9 +70,12 @@ structure Connection where
   /-- The most SQL texts the session prepares. Texts past it are parsed on every use. -/
   maxPrepared : Nat
 
-/-- Fails every waiting statement with `error`, and marks the connection broken. -/
+/-- Fails every waiting statement with `error`, marks the connection broken and closes it. A reply
+that arrives later has no statement to go to, so the reader must stop before a new statement can
+take it. -/
 def Connection.fail (connection : Connection) (error : IO.Error) : BaseIO Unit := do
   connection.broken.set true
+  discard <| connection.raw.close.toBaseIO
   let stranded ←
     connection.wire.atomically do
         let wire ← get
@@ -137,6 +140,24 @@ def Connection.connect (conninfo : String) (readOnly : Bool) (timeoutMs : UInt32
   discard <| BaseIO.asTask (prio := .dedicated) connection.read
   return connection
 
+/-- The most parameters one statement takes, which is the wire protocol's limit. -/
+def maxParams : Nat :=
+  65535
+
+/-- Why `s` can't be sent, as the refusal its caller gets, or `none` when it can. The check runs
+before the statement joins the queue, so it fails this statement alone. A refused send would
+otherwise end the connection and every statement waiting on it.
+
+- Postgres text can't hold a NUL byte. `22021` is the state Postgres gives an invalid byte.
+- A statement takes at most `maxParams` parameters. `54000` is the state for a program limit. -/
+def unsendable? (s : Statement) : Option Refusal :=
+  if s.sql.contains '\x00' || s.params.any (·.contains '\x00') then
+    some ⟨"22021", "a statement's text or parameter holds a NUL byte", "", true⟩
+  else
+    if maxParams < s.params.size then
+      some ⟨"54000", s!"a statement takes at most {maxParams} parameters", "", true⟩
+    else none
+
 /-- Whether the connection can still take statements. -/
 def Connection.usable (connection : Connection) : BaseIO Bool :=
   return !(← connection.broken.get)
@@ -145,6 +166,8 @@ def Connection.usable (connection : Connection) : BaseIO Bool :=
 text prepares it, and later uses run the prepared statement, so the server parses and plans the
 text once for the session. -/
 def Connection.askRaw (connection : Connection) (s : Statement) : Async Reply := do
+  if let some refusal := unsendable? s then
+    return .error refusal
   let promise ← IO.Promise.new
   let sent ←
     connection.wire.atomically do
@@ -179,6 +202,8 @@ def Connection.askAll (connection : Connection) (ss : List Statement) :
     Async (Except DbError (List Rows)) := do
   if ss.isEmpty then
     return .ok []
+  if let some refusal := ss.findSome? unsendable? then
+    return .error refusal.toError
   let promise ← IO.Promise.new
   let sent ←
     connection.wire.atomically do
