@@ -19,8 +19,9 @@ name and run it by that name later, so the server parses and plans its text once
 Lean never checks this code. `lake exe postgres-test` runs it against a real server.
 
 A parameter travels as text beside the SQL, never inside it, and libpq's extended protocol takes
-one statement per call. A parameter or SQL text that holds a NUL byte is cut at it, as a C string
-is.
+one statement per call. `send` and `sendBatch` refuse a parameter or SQL text that holds a NUL
+byte. A C string ends at that byte, so the server would otherwise get a shorter text than the one
+Lean checked.
 -/
 
 public section
