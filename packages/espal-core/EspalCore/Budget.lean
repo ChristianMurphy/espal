@@ -518,8 +518,9 @@ meta def ensureReads (declName : Name) : MetaM Unit := do
           try
             walk .reads (some declName) call walkFuel
           catch error =>
-            throwError m!"`{privateToUserName declName}` answers a `GET` request, which must leave \
-            the database as it was, and {error.toMessageData}.\nRead with `query`, or give the \
+            throwError
+                m!"`{privateToUserName declName}` answers a `GET` or `HEAD` request, which must \
+            leave the database as it was, and {error.toMessageData}.\nRead with `query`, or give the \
             route another method."
         let type ← mkForallFVars xs (← Claim.reads.type layer call 0)
         let value ← mkLambdaFVars xs proof

@@ -153,7 +153,11 @@ A link built from a route's parameters dispatches back to that route with the sa
 
 Each resource gets one URL. Since 0.11.0, lean-routing refuses `/users/042` and `/users/4_2`. Std.Http decodes the path before dispatch, though, so `/users/%34%32` still reaches user 42. Espal rebuilds the link from the captured values, compares it with the request's encoded path, and redirects when they differ. That check at run time also covers percent-encoding, which a proof about the parser can't reach.
 
-The proof assumes the HTTP layer passes the path through unchanged. Percent-decoding, `..`, doubled or trailing slashes, and a proxy that rewrites paths all happen outside it. A test sends each of these cases through the real server.
+The proof assumes the HTTP layer passes the path through unchanged. Percent-decoding, `..`, doubled slashes, and a proxy that rewrites paths all happen outside it. A test sends each of these cases through the real server.
+
+A path that ends in a slash after a segment, such as `/users/`, answers `404`. lean-routing's matcher accepts it for the route `/users`, and `Api.match?` refuses it, so a rule written for the declared path covers the route. A target with a path segment or query pair that isn't valid UTF-8 once decoded answers `400`.
+
+`HEAD` answers wherever `GET` does, by running the `GET` row, and the server leaves the body out. A row declared as `HEAD` must leave the database as it was, as a `GET` row must. `OPTIONS` answers `204` with the path's methods in `Allow` for any path that has a route.
 
 ### Every endpoint is reachable
 

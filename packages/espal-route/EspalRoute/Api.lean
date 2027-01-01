@@ -67,7 +67,7 @@ its own with `limit n` after the handler, a table states one for its rows with
 unless the app sets it. The command checks the handler's `budget` theorem, or infers the budget
 when the handler has none.
 
-A handler behind a `GET` row must leave the database as it was. The command proves `ReadOnly` for
+A handler behind a `GET` or `HEAD` row must leave the database as it was. The command proves `ReadOnly` for
 it, as the theorem `h.readOnly`, and refuses a handler that sends a statement with `statement`.
 Such a handler reads with `query`.
 
@@ -109,16 +109,83 @@ so building it checks nothing again. -/
 def Api.index {α : Type u} (t : Api α) : RouteIndex α :=
   RouteIndex.of t.routes (unshadowed_of_linksDisjoint t.links_disjoint)
 
-/-- The methods that `path` answers in `t`. A request for `path` with any other method gets `405`
-when this list has a method, and `404` when it has none. -/
-def Api.allowed {α : Type u} (t : Api α) (path : List String) : List Std.Http.Method :=
-  (t.routes.map (·.method)).eraseDups.filter fun m => (matchTable t.routes m path).isSome
+/-- Whether `path` ends in a slash after a segment, as `/users/` does. The root `/` decodes to one
+empty segment and is not slashed. -/
+def slashed (path : List String) : Bool :=
+  1 < path.length && path.getLast? == some ""
 
-/-- `allowed` lists exactly the methods whose route matches the path. -/
-theorem Api.mem_allowed_iff {α : Type u} (t : Api α) (path : List String) (m : Std.Http.Method) :
-    m ∈ t.allowed path ↔ (matchTable t.routes m path).isSome := by
-  simp only [Api.allowed, List.mem_filter, and_iff_right_iff_imp]
-  intro h
+/-- The route of `t` that answers `method` on `path`, with its handler applied to the captures.
+
+lean-routing's `matchTable` accepts one trailing empty segment, so `/users/` would reach the row
+for `/users`. A check on the declared path, such as a proxy rule, doesn't see that second
+spelling. `match?` refuses a `slashed` path, so each route has one. -/
+def Api.match? {α : Type u} (t : Api α) (method : Std.Http.Method) (path : List String) :
+    Option (MatchedRoute × α) :=
+  if slashed path then none else matchTable t.routes method path
+
+/-- No route answers a slashed path. -/
+theorem Api.match?_slashed {α : Type u} (t : Api α) (method : Std.Http.Method) (path : List String)
+    (h : slashed path = true) : t.match? method path = none := by simp [Api.match?, h]
+
+/-- A link that isn't slashed reaches its route through `match?`, with the arguments it was built
+from. -/
+theorem Api.match?_pathOf {α : Type u} (t : Api α) (i : Fin t.routes.length)
+    (args : Args t.routes[i].segs) (hl : Linkable t.routes[i].segs args)
+    (hs : slashed (pathOf t.routes[i].segs args) = false) :
+    t.match? t.routes[i].method (pathOf t.routes[i].segs args) =
+      some
+        (⟨t.routes[i].method, t.routes[i].segs⟩,
+          applyHandler t.routes[i].segs t.routes[i].handler args) := by
+  have link := t.matchTable_pathOf i args hl
+  simp only [Api.match?, hs, Bool.false_eq_true, ite_false]
+  exact link
+
+/-- The route of `t` that a request for `method` on `path` runs. A `HEAD` request with no row of
+its own runs the `GET` row for the path, and `Api.reply?` then drops the body. -/
+def Api.route? {α : Type u} (t : Api α) (method : Std.Http.Method) (path : List String) :
+    Option (MatchedRoute × α) :=
+  match t.match? method path with
+  | some found => some found
+  | none => if method == .head then t.match? .get path else none
+
+/-- A `HEAD` request with no row of its own runs the `GET` row. -/
+theorem Api.route?_head {α : Type u} (t : Api α) (path : List String)
+    (h : t.match? .head path = none) : t.route? .head path = t.match? .get path := by
+  simp [Api.route?, h, method_beq_self]
+
+/-- A request with any other method runs only a row declared for that method. -/
+theorem Api.route?_of_ne_head {α : Type u} (t : Api α) (method : Std.Http.Method)
+    (path : List String) (h : method ≠ .head) : t.route? method path = t.match? method path := by
+  unfold Api.route?
+  split
+  · next found => simp [found]
+  · next
+      missing =>
+      have : (method == Std.Http.Method.head) = false := by
+        cases same : method == Std.Http.Method.head
+        · rfl
+        · exact absurd (method_eq_of_beq same) h
+      simp [missing, this]
+
+/-- The methods that `path` answers in `t`, with `HEAD` wherever `GET` answers. A request for
+`path` with any other method gets `405` when this list has a method, and `404` when it has none. -/
+def Api.allowed {α : Type u} (t : Api α) (path : List String) : List Std.Http.Method :=
+  ((t.routes.map fun route => route.method).eraseDups ++ [Std.Http.Method.head]).eraseDups.filter
+    fun m => (t.route? m path).isSome
+
+/-- A slashed path answers no method, so a request for it gets `404`. -/
+theorem Api.allowed_slashed {α : Type u} (t : Api α) (path : List String)
+    (h : slashed path = true) : t.allowed path = [] := by
+  simp [Api.allowed, Api.route?, t.match?_slashed _ path h]
+
+/-- A method with a matching row is the method of some route. -/
+theorem Api.mem_methods_of_match? {α : Type u} (t : Api α) (path : List String)
+    (m : Std.Http.Method) (h : (t.match? m path).isSome) : m ∈ t.routes.map (·.method) := by
+  have h : (matchTable t.routes m path).isSome := by
+    unfold Api.match? at h
+    split at h
+    · simp at h
+    · exact h
   obtain ⟨x, hx⟩ := Option.isSome_iff_exists.1 h
   obtain ⟨r, hr, hm⟩ := List.exists_of_findSome?_eq_some hx
   have hbeq : (r.method == m) = true := by
@@ -126,17 +193,44 @@ theorem Api.mem_allowed_iff {α : Type u} (t : Api α) (path : List String) (m :
     split at hm <;> simp_all
   have : ReflBEq Std.Http.Method := ⟨method_beq_self _⟩
   have : LawfulBEq Std.Http.Method := ⟨method_eq_of_beq⟩
-  exact List.mem_eraseDups.2 (List.mem_map.2 ⟨r, hr, eq_of_beq hbeq⟩)
+  exact List.mem_map.2 ⟨r, hr, eq_of_beq hbeq⟩
+
+/-- `allowed` lists exactly the methods that a request for the path can use. -/
+theorem Api.mem_allowed_iff {α : Type u} (t : Api α) (path : List String) (m : Std.Http.Method) :
+    m ∈ t.allowed path ↔ (t.route? m path).isSome := by
+  have : ReflBEq Std.Http.Method := ⟨method_beq_self _⟩
+  have : LawfulBEq Std.Http.Method := ⟨method_eq_of_beq⟩
+  simp only [Api.allowed, List.mem_filter, and_iff_right_iff_imp]
+  intro h
+  refine List.mem_eraseDups.2 (List.mem_append.2 ?_)
+  by_cases head : m = .head
+  · exact .inr (List.mem_singleton.2 head)
+  · rw [t.route?_of_ne_head m path head] at h
+    exact .inl (List.mem_eraseDups.2 (t.mem_methods_of_match? path m h))
 
 /-- The reply of `t` to a request from `identity`, or from nobody, run against `world` with no
-server. `none` means no route matches the method and path. -/
+server. `none` means no route matches the method and path. A `HEAD` reply has no body. -/
 def Api.reply? (t : Api Guarded) (method : Std.Http.Method) (path : List String)
     (query : Query := []) (head : Head := {}) (body : ByteArray := ByteArray.empty)
     (world : World := { clock := 0 }) (identity : Option Identity := none)
     (pager : Option Pager := none) : Option Reply :=
-  match matchTable t.routes method path with
-  | some (_, guarded) => some ((guarded.replyWith identity pager query head body).value world)
-  | none => none
+  (t.route? method path).map fun found =>
+    let reply := (found.2.replyWith identity pager query head body).value world
+    if method == .head then reply.withoutBody else reply
+
+/-- The reply to a `HEAD` request with no row of its own is the `GET` reply without its body. -/
+theorem Api.reply?_head (t : Api Guarded) (path : List String) (query : Query) (head : Head)
+    (body : ByteArray) (world : World) (identity : Option Identity) (pager : Option Pager)
+    (h : t.match? .head path = none) :
+    t.reply? .head path query head body world identity pager =
+      (t.reply? .get path query head body world identity pager).map Reply.withoutBody := by
+  have isHead : (Std.Http.Method.head == Std.Http.Method.head) = true := method_beq_self _
+  have isGet : (Std.Http.Method.get == Std.Http.Method.head) = false := by
+    cases same : Std.Http.Method.get == Std.Http.Method.head
+    · rfl
+    · exact absurd (method_eq_of_beq same) (by decide)
+  rw [Api.reply?, Api.reply?, t.route?_head path h, t.route?_of_ne_head .get path (by decide)]
+  cases t.match? .get path <;> simp [isHead, isGet]
 
 /-- The decoded path of a link to `handler`, as a function of the handler's arguments after the
 access value. The `api` command declares an instance for each handler in its table. -/
@@ -393,9 +487,9 @@ private meta def readHandler (handler : Name) (captures : List String) (path met
         if let some first := after? then
           throwError m!"handler `{shown}` takes `{first}` and `{name}` as `After` values, and a \
             request sends one cursor."
-        unless methodText == "GET" do
+        unless methodText == "GET" || methodText == "HEAD" do
           throwError m!"handler `{shown}` takes `{name} : After`, which the request's cursor \
-            fills.\nOnly a GET row takes one, and this row is {methodText}."
+            fills.\nOnly a GET or HEAD row takes one, and this row is {methodText}."
         after? := some name
       else if ← hasInstance ``Espal.FromQuery decl.type then
         queries := queries.push name
@@ -482,7 +576,7 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
         r.after?.isNone then
     match r.body? with
     | none =>
-      if r.methodText == "GET" then
+      if r.methodText == "GET" || r.methodText == "HEAD" then
         `(Espal.Endpoint.ofRead $call)
       else
         `(Espal.Endpoint.ofValue $call)
@@ -513,7 +607,7 @@ private meta def endpointSyntax {m : Type → Type} [Monad m] [MonadQuotation m]
       reply ← `(Espal.withIfMatch $head fun $(funBinder (mkIdent allowed)) => $reply)
     if let some mark := r.ifAbsent? then
       reply ← `(Espal.withIfAbsent $head fun $(funBinder (mkIdent mark)) => $reply)
-    if r.methodText == "GET" then
+    if r.methodText == "GET" || r.methodText == "HEAD" then
       reply ← `(Espal.withIfNoneMatch $head $reply)
     if let some key := r.key? then
       reply ← `(Espal.withKey $(quote r.scope) $head fun $(funBinder (mkIdent key)) => $reply)
@@ -670,8 +764,8 @@ elab_rules : command
     for r in rowsArr do
       let rowLimit := r.limit?.getD tableLimit
       withRef r.ref <| liftTermElabM <| liftM <| Espal.Budget.ensure r.handler rowLimit
-      -- A `GET` row's handler must leave the database as it was.
-      if r.methodText == "GET" then
+      -- A `GET` or `HEAD` row's handler must leave the database as it was.
+      if r.methodText == "GET" || r.methodText == "HEAD" then
         withRef r.ref <| liftTermElabM <| liftM <| Espal.Budget.ensureReads r.handler
       -- Hovering a row's path shows the handler's proved budget.
       if (← getEnv).contains (r.handler ++ `budget) then
