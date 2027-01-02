@@ -6,8 +6,8 @@ defaultTargets = ["EspalCore"]
 
 [[require]]
 name = "lean-linq"
-git = "https://github.com/ChristianMurphy/lean-linq"
-rev = "133c623f4b2c2a595c85fdffc38714058f538538"
+git = "https://github.com/palladin/lean-linq"
+rev = "77f2aeabf3da18061e04e358044112ac05094acb"
 
 [[lean_lib]]
 name = "EspalCore"

@@ -36,7 +36,9 @@ These would help, and Espal can add them on top if upstream prefers not to:
 - Name the loop in the error for a query per row. Today it reads `failed to synthesize instance of type class HasBillF`.
 - Make `scanParams` total, since the Postgres and MySQL drivers call it on every query. Espal's `Wire.placeholders` is a total version, and tests compare the two.
 
-Espal pins a fork for one more change, which is not upstream yet. Inside a module, Lean's kernel unfolds only definitions whose bodies are exposed. Core doesn't expose `toString` on a number, `String.intercalate` or `String.toUpper`, and `String.replace` gets stuck in any file. lean-linq's compiler used all four, so a kernel proof about a compiled query failed in every Espal module. The [`kernel-friendly-strings`](https://github.com/ChristianMurphy/lean-linq/tree/kernel-friendly-strings) branch replaces them with structural functions that give the same text. `prepare%` depends on that, so Espal requires the fork until lean-linq takes the change.
+Inside a module, Lean's kernel unfolds only definitions whose bodies are exposed. Core doesn't expose `toString` on a number, `String.intercalate` or `String.toUpper`, and `String.replace` gets stuck in any file. lean-linq's compiler used all four, so a kernel proof about a compiled query failed in every Espal module. Since [lean-linq #9](https://github.com/palladin/lean-linq/pull/9), the compiler uses structural functions in `LeanLinq.Core.Text` that give the same text, and `prepare%` depends on them. Espal pins the upstream commit that holds that change.
+
+One limit remains upstream. A query built with `groupBy` uses private definitions in `LeanLinq.Core.Grouped`, so the kernel can't evaluate it, and `prepare%` refuses it.
 
 Measured on Lean 4.36.0, the kernel proves that a query prepares with no cost we could measure. A kernel proof that the prepared text equals a literal took about 2 s for a 130-character query and about 8 s for a 330-character join. So `prepare%` proves that the query prepares, and the program computes the text once when it starts.
 
